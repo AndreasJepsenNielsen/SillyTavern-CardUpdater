@@ -1597,11 +1597,13 @@ A line that should go: <change type="remove" line="186"><reason>why</reason></ch
 Only lines listed under THE LINES TO REWRITE. If every one of them is right as it is, return only <none/>.`;
 }
 
-export function portraitUserPrompt({ card, title, entry = '', targets, scenes = '', cut = false, log = [], ops = [], storyDate = '', days = '', notebook = [], problems = [], kept = [] }) {
+export function portraitUserPrompt({ card, title, entry = '', targets, scenes = '', cut = false, log = [], ops = [], storyDate = '', days = '', notebook = [], problems = [], kept = [], others = [] }) {
     const parts = [];
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
     const list = [...(targets?.fields || []), ...(targets?.general || [])].sort((a, b) => a.index - b.index);
     parts.push(`THE LINES TO REWRITE${entry ? ` (the entry is ${entry})` : ''}:\n${list.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()}`).join('\n')}`);
+    // (0.15.13) One line per request, side by side: the others are rewritten at the same time, each to its own job.
+    if (others.length) parts.push(`THIS REQUEST REWRITES ONLY THE LINE${list.length === 1 ? '' : 'S'} UNDER THE LINES TO REWRITE. Lines ${others.join(', ')} are rewritten by other requests at the same time, each to its own job (the field jobs above), so write only what belongs in yours and don't plan theirs.`);
     parts.push(`THE SCENES SINCE THE CARD WAS LAST UPDATED (oldest first${cut ? '; older scenes left out for length' : ''}):\n<scenes>\n${scenes || '(none in the chat; use the log)'}\n</scenes>`);
     parts.push(`THE LOG OF THE SAME SCENES (oldest first):\n<log>\n${(log || []).join('\n')}\n</log>`);
     if (notebook.length) parts.push(notebookBlock(title, notebook, { must: false }));

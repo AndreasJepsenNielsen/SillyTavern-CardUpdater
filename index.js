@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.12'; // keep in step with manifest.json
+const VERSION = '0.15.13'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -905,10 +905,14 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest: part,
     }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', stepLabel: sweepParts.length > 1 ? `sweep (part ${k + 1} of ${sweepParts.length})` : 'sweep', calls, onProgress: progress('looking for lines that are no longer true') }))).then(rs => rs.join('\n'))) : null;
     const scenes = portraitOn ? sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS }) : null;
-    const portraitAsk = portraitOn ? settle(sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
-        card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
+    // (0.15.13) One request per line, side by side: each writes one field to its own job.
+    const portraitOne = portraitOn ? [...targets.fields.map(f => ({ fields: [f], general: [] })), ...targets.general.map(g => ({ fields: [], general: [g] }))] : [];
+    const allLines = portraitOne.map(t => [...t.fields, ...t.general][0].index + 1);
+    const portraitAsk = portraitOn ? settle(Promise.all(portraitOne.map((t, k) => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+        card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, ...t }, scenes: scenes.text, cut: scenes.cut, log: job.log,
         ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
-    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', calls, onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`) })) : null;
+        others: portraitOne.length > 1 ? allLines.filter(n => n !== allLines[k]) : [],
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: portraitOne.length > 1 ? `portrait (line ${allLines[k]})` : 'portrait', calls, onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`) }))).then(rs => rs.join('\n'))) : null;
     if (doSweep || portraitOn) status.text(`${card.title} (${counter}): looking for lines no longer true${portraitOn ? ` and rewriting how ${card.title} is with ${c.name1 || 'the player'}` : ''}…`);
 
     // Step 2b: every line of the card against what is true now; a change for each line that no longer is.
