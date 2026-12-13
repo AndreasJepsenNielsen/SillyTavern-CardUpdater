@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.0'; // keep in step with manifest.json
+const VERSION = '0.15.1'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -808,18 +808,20 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     for (const r of ranges) for (let i = r.start + 1; i < r.end; i++) if (contentLines[i].trim() && !owned.has(i)) groups[groupOf(i)].add(i);
     const u = c.name1 || 'the player character';
     const scopeText = {
-        persona: `THIS CALL COVERS the entry for ${u} only. Other calls update the rest of the card at the same time: put a fact here only if it belongs in this entry.`,
+        persona: `THIS CALL COVERS the entry for ${u} only. Other calls update the rest of the card at the same time: put a fact here only if it belongs in this entry.${portraitOn ? ` The card shows only the lines this call changes: the entry's Knows and Shared history lists and the lines around them. Its Now, Wants, Hides and Speech lines are rewritten by another step, so they are not shown; the gaps in the line numbers are those lines.` : ''}`,
         others: 'THIS CALL COVERS the RELATIONSHIPS entries shown only. Other calls update the rest of the card at the same time: put a fact here only if it belongs in one of these entries.',
         rest: 'THIS CALL COVERS the sections shown (everything outside RELATIONSHIPS). Other calls update the relationship entries at the same time: put a fact here only if it belongs in one of these sections.',
     };
+    // Only one call lists what ended (WHAT IS TRUE NOW): the one for the sections where a home or an arrangement lives.
+    const nowFrom = ['rest', 'others', 'persona'].find(n => groups[n].size);
     const asks = Object.entries(groups).filter(([, set]) => set.size).map(([name, set]) => ({ name, set }));
     status.text(`${card.title} (${counter}): updating the card from ${job.log.length} log lines, ${asks.length} part${asks.length === 1 ? '' : 's'} at once…`);
     let replies;
     try {
-        replies = await Promise.all(asks.map(a => sendWithRetry(s, systemPrompt(c.name1, { portrait: portraitOn }), userPrompt({
+        replies = await Promise.all(asks.map(a => sendWithRetry(s, systemPrompt(c.name1, { portrait: portraitOn, now: a.name === nowFrom }), userPrompt({
             card: numberSome(content, a.set), title: card.title, sections: job.sections, log: job.log,
             trackers: job.trackers, storyDate: job.storyDate, days: job.days, notebook: a.name === 'persona' || asks.length === 1 ? job.notebook : [],
-            scope: asks.length > 1 ? scopeText[a.name] : '',
+            scope: asks.length > 1 ? scopeText[a.name] : '', now: a.name === nowFrom,
         }), {
             signal,
             reasoning: s.updateThinking,

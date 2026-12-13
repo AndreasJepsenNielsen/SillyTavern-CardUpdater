@@ -471,7 +471,7 @@ export function thinkingLeash(step) {
     const d = DECIDES[step];
     if (!d) return '';
     return `\n\nHOW LONG TO THINK
-This step decides only ${d[0]}. One pass: take each item once, decide it, and write its block right away; you are done when ${d[1]}. Don't plan first and write after, and don't go back over an item you have decided. When you are unsure, leave it as it is and go on. Code checks after you (quotes against the chat, message numbers, dates, counts, the order of lines), so don't. Think a few thousand tokens, not tens of thousands.`;
+This step decides only ${d[0]}. One pass: take each item once, decide it in a short note, and go on; you are done when ${d[1]}. Write the blocks in your reply, never in your thinking: think in short notes, not drafts. Don't plan first and write after, don't go back over an item you have decided, and don't count or trim. When you are unsure, leave it as it is and go on. Code checks after you (quotes against the chat, message numbers, dates, counts, the order of lines), so don't. Think a few thousand tokens, not tens of thousands.`;
 }
 
 /** The most tokens a step may use, thinking included (0.14.0). */
@@ -661,14 +661,13 @@ const CHECKS = `NAMES AND CONTRADICTIONS
 
 const KEEP_IT_SHORT = `KEEP IT SHORT AND PLAIN
 The roleplay model reads the whole card on every turn, so every line costs on every reply, and it copies the way the card is written.
-- One event per line. A day with several events gets several short dated lines, never one long line. This wins over copying the card: if older lines in a list are long paragraphs, new lines are still one event each.
+- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line keeps the beat that changed where the two stand and the words that changed it, quoted, in one or two sentences; the other beats are left out. Don't count or trim lines: one scene, one line.
 - The date is enough. Leave out clock times unless the time itself matters (a deadline, a near miss).
 - Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no phrase that only makes sense if you remember the scene.
 - Write like the rest of the card: flat facts. No literary turns, no lines that land, no summing up, no clothes, rooms, weather or other colour.
 - Only events where this character acted, or that changed what they do, want or know from now on. Leave out what happened to the people around them (someone's car, someone else's news) unless it changed something for this character. A scene that changed nothing for them gets no line.
-- A Shared history line keeps the moment, the words said and what changed between the two, in one or two sentences.
 - A Shared history line records what happened and what was said. How the character took it is left out, or said as that moment's act ("answered flat and set a condition"), never as a manner phrase that reads like a trait ("without performing hurt", "refused to", "never shows", "as always").
-- A line that records what someone said quotes their words exactly as the log has them. Never reword them, and never add to them: no "saying … that …" in other words.
+- A line that records what someone said quotes their words exactly as the log has them; part of a quote is fine. Never reword them, and never add to them: no "saying … that …" in other words.
 - When a new fact replaces an old one, change the old line instead of adding a new one. Never merge two lines into one.
 - The exception: the Now, Wants, Hides and Speech lines of the entry for the player character describe how things stand with them in a few plain sentences. Shorten those, but never down to a label.`;
 
@@ -735,7 +734,7 @@ HOW TO WRITE A CHANGE
 - KNOWLEDGE lines use: "Knows X. Learned it from Y on [date]." / "Believes Z. Z is false." / "Suspects W, no confirmation."
 - RELATIONSHIPS: one entry per person, as things stand now. If two people have stopped speaking or got together, the entry's Now line says what the character does now.
 - Now, Wants, Hides and Speech lines say how things stand today, in two to five plain sentences. To change one, rewrite the whole line from how the newest scene ended: never add a clause to the end, never chain dates ("since Day 6 …; since Day 7 …"). What happened, and when, goes in Shared history.
-- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue. A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes, as an item like: "his words" (him, [date]). One line he said per item, and nothing in the item but his words and the date: no reading of what he meant.
+- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue. A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes, as an item like: "his words" (him, [date]). One line he said per item, and nothing in the item but his words and the date: no reading of what he meant. Shared history doesn't repeat a stance; it lives in Knows only.
 - A list in a relationship entry (Knows, Shared history) has its label once, as a heading line, and its items under it as plain lines indented like the Shared history lines ("  - his mother killed herself."). When the entry has no Knows section yet, create the heading line "- Knows:" the first time, with each item under it. Never repeat the label on every line. New items go after the last line of that block, all in one change.
 - NOTEBOOK lines (when given) are the game's record of what people saw, heard, found out, know and told. The game deletes them once the card is updated, so every line that names this character as telling, being told, seeing, overhearing, finding out or knowing something, and that the card doesn't hold yet, becomes a change:
   - what ${u} told them: the Knows list of their entry for ${u}; where ${u} stands with them and the terms he set: the Knows list;
@@ -767,7 +766,7 @@ const CHANGE_FORMAT = `<change type="edit" line="57">
 <reason>which of the two</reason>
 </change>`;
 
-export function systemPrompt(userName, { portrait = false } = {}) {
+export function systemPrompt(userName, { portrait = false, now = true } = {}) {
     const u = userName || 'the player character';
     return `You update one character card for a long-running roleplay so it matches what has happened in the story. The roleplay model reads this card on every turn and treats it as the truth about the character. You get the card with numbered lines and a dated log of what happened to the character since the card was last updated. The log already holds only what the character did, saw or was told.
 
@@ -776,13 +775,13 @@ You don't rewrite the card. You return a short list of changes to single lines. 
 ${updateRules(u, { portrait })}
 
 WHAT TO RETURN
-First, at most five short lines of what ended or changed for good, as of the newest date in the log: where they live and with whom, who they are with and on what terms, what they left or ended. Code uses these to find the lines that rested on what ended; another step handles those lines.
+${now ? `First, at most five short lines of what ended or changed for good, as of the newest date in the log: where they live and with whom, who they are with and on what terms, what they left or ended. Code uses these to find the lines that rested on what ended.
 <now>
 - one fact per line
 </now>
-Then go through the log once, in order. For each log line, decide whether it puts a lasting fact on the card, and if it does, write that change block right away, in this form:
+Then go` : 'Go'} through the log once, in order. This step only puts the log's new facts on the card; whether the lines already on it still hold is tested by another step. For each log line, decide whether it puts a lasting fact on the card, and if it does, write that change block right away, in this form:
 ${CHANGE_FORMAT}
-Don't plan the changes first and write them after, and don't go back over a log line you have answered. Code puts additions in date order. Change lines in the card you are given; never change CANON POINT, the lines above the first section, or a quoted sample line. Most log lines change nothing on the card. If nothing in the log changes this card, return only <none/> (and any <conflict> lines).
+Don't plan the changes first and write them after, and don't go back over a log line you have answered. Code puts additions in date order. Change lines in the card you are given; never change CANON POINT, the lines above the first section, or a quoted sample line. Most log lines change nothing on the card: note "no change" and go on. If nothing in the log changes these lines, return only <none/>.
 At the very end, on its own line, write the newest story date in the log: <storydate>...</storydate>`;
 }
 
@@ -803,7 +802,7 @@ function notebookBlock(title, notebook, { must = true } = {}) {
     return `NOTEBOOK: THE GAME'S RECORD OF WHAT PEOPLE SAW, HEARD, FOUND OUT, KNOW AND TOLD, LINES NAMING ${title} (${what}):\n<notebook>\n${notebook.join('\n')}\n</notebook>`;
 }
 
-export function userPrompt({ card, title, sections, log, trackers, storyDate, tokens = 0, limit = 0, days = '', notebook = [], scope = '' }) {
+export function userPrompt({ card, title, sections, log, trackers, storyDate, tokens = 0, limit = 0, days = '', notebook = [], scope = '', now = true }) {
     const parts = [];
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
     void tokens; void limit; // (0.15.0) size is the cut step's work only
@@ -814,7 +813,9 @@ export function userPrompt({ card, title, sections, log, trackers, storyDate, to
     if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
     if (days) parts.push(days);
     if (scope) parts.push(scope);
-    parts.push(`List what is true now for ${title}, then the changes to the card. Return only the <now> block, the <change> blocks (or <none/>), any <conflict> lines and the <storydate> line.`);
+    parts.push(now
+        ? `List what ended or changed for ${title}, then the changes to the card. Return only the <now> block, the <change> blocks (or <none/>) and the <storydate> line.`
+        : `Write the changes to the card for ${title}. Return only the <change> blocks (or <none/>) and the <storydate> line.`);
     return parts.join('\n\n');
 }
 
