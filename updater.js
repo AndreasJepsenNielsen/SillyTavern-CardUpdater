@@ -501,7 +501,7 @@ The date only, without the clock time.
 Plain words, events not interpretation. Keep each line short. For a text, a note or a screen, say who read it; being in the room is not reading it.
 - End every line with the message it comes from, as the story part numbers it, and a few words from that message that show what the line says, copied letter for letter in quotes: (#412: "she sets the key on the counter"). From two messages: (#412: "…", #415: "…"). The card only takes a line whose quoted words are in the message it names; code checks every one. A line taken from a summary, which has no numbers, ends "(summary)", and can't go on the card.
 - Words someone said go in quotes exactly as the message has them, never reworded inside the quotes. What ${u} said is logged as his words, in quotes, not as what they mean. An order or a remark about the conversation ("leave her out of this") is not a fact about the person it names.
-- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them. This holds in the middle of a fight too: a warning (you might still lose me), a condition, a refusal to answer until something, a feeling he says he will keep having. One sentence of his per Stance line, the whole sentence in quotes: two such sentences are two Stance lines. An order for that moment (come over, explain it to me) is not a stance: log it as a plain line.
+- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them. This holds in the middle of a fight too: a warning (you might still lose me), a condition, a refusal to answer until something, a feeling he says he will keep having. One sentence of his per Stance line, the whole sentence in quotes: two such sentences are two Stance lines. Before you finish, read each thing ${u} said in this part once more: a sentence about where he stands that has no Stance line yet gets one. An order for that moment (come over, explain it to me) is not a stance: log it as a plain line.
 - Log what was said and done. A guess or a suspicion is logged as the character's own ("she wonders what he saw"), never as what happened; a joke is logged as a joke, with who said it.
 - A plan or an arrangement for later is logged as a plan ("set dinner for Tuesday 3 June"), never as if it happened. Only a later scene that shows it happen gets its own line.
 - Several messages sent in one go are one text: one line per occasion, not per bubble. A phone screen often shows earlier texts again above the new one: log only the texts sent in this scene, on the day they were sent.
@@ -736,7 +736,7 @@ const CHECKS = `NAMES AND CONTRADICTIONS
 
 const KEEP_IT_SHORT = `KEEP IT SHORT AND PLAIN
 The roleplay model reads the whole card on every turn, so every line costs on every reply, and it copies the way the card is written.
-- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line holds one beat: the one that changed where the two stand, with the words that changed it, quoted, in one sentence, even where older lines on the card hold more. Every other beat is left out, however big; a stance from the scene is in Knows. A reason or answer that was taken back, or that the other person rejected in the scene, is not the beat; keep the one that stood at the end. Pick the beat, then write the line once. Don't count or trim lines: one scene, one line.
+- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line holds one beat: the one that changed where the two stand, with the words that changed it, quoted, in one sentence, even where older lines on the card hold more. Every other beat is left out, however big; a stance from the scene is in Knows. When one asked the other a question that decides where they stand (why, whether) and got an answer, the beat is that answer, in the answerer's words. A reason or answer that was taken back, or that the other person rejected in the scene, is not the beat; keep the one that stood at the end. Pick the beat, then write the line once. Don't count or trim lines: one scene, one line.
 - The date is enough. Leave out clock times unless the time itself matters (a deadline, a near miss).
 - Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no phrase that only makes sense if you remember the scene.
 - Write like the rest of the card: flat facts. No literary turns, no lines that land, no summing up, no clothes, rooms, weather or other colour.
@@ -1347,7 +1347,7 @@ Answer each line once, in order, with one block:
 - What ended doesn't touch what the line says (it names the same person or place, but about something else): <holds line="N">untouched</holds>. Code leaves it as it is. Don't look for a log line to back it. A line that says in the present tense how things are with what ended (how she talks to him, what she does when he comes, what she is to him) is touched: put it in the past tense.
 - It still holds and the log shows it: <holds line="N">L12</holds>, naming that log line.
 - A clause of it is no longer true: a change that cuts that clause or puts it in the past tense, and keeps every other word of the line. Your <new> holds only the old line's words: no date, no "telling him", no "since", nothing about how it ended. Code rejects a change that adds words, and the line then stays as it was. The event lives only in its Shared history line.
-- The whole line rested on what ended (a secret kept because of it, a wish to get away from it, a fear of losing it, a habit tied to it): remove it.
+- The whole line rested on what ended (a secret kept because of it, a wish to get away from it, a fear of losing it, a goal about it, a habit tied to it): remove it. A line that describes what it was (the terms, how she was in it, how it went) is history: put it in the past tense instead, never remove it.
 - You are unsure: <holds line="N">unsure</holds>. Code leaves the line as it is and lists it for the player. Don't argue it: the moment you go back on a line, write unsure and go on.
 
 To change part of a line, quote the exact words in <find> and give what replaces them in <new>; an empty <new> cuts them. In <source>, name the log line by its L-number; code checks its quote, so you don't.
@@ -1402,7 +1402,7 @@ export function linesToTest(content, { now = [], ops = [], skip = null } = {}) {
     }
     const things = new Set();
     for (const t of changed) {
-        for (const m of t.matchAll(/\b(?:the|his|her|their)\s+([a-z][a-z-]{4,})\b/g)) if (!THING_STOP.has(m[1])) things.add(m[1]);
+        for (const m of t.matchAll(/\b(?:[Tt]he|[Hh]is|[Hh]er|[Tt]heir)\s+(?:[A-Z][a-z]+(?:'s)?\s+)?([a-z][a-z-]{4,})\b/g)) if (!THING_STOP.has(m[1])) things.add(m[1]);
     }
     for (const w of things) terms.push(new RegExp(`\\b${w}\\b`, 'i'));
     if (!terms.length) return [];
@@ -1680,6 +1680,7 @@ FIND
 - The same fact told the same way on two lines: keep it in its home (anything about one person in that person's entry) and cut it elsewhere. Words ${u} said about where he stands live in the Knows list of his entry: when Shared history repeats them, cut them from Shared history, never the Knows item.
 - Shorthand only someone who saw the scene would understand ("the kitchen, the fraud chair and the drawer"): write out what it refers to, if a nearby line of the card says it; otherwise leave it.
 - Items of one list indented differently from each other: make them match the first item.
+- Never move a line or swap the contents of two lines: code keeps dated lists in date order. Fix a line only for what is wrong in it, keeping its date and its facts.
 
 CHANGE AS LITTLE AS YOU CAN
 - Every word that is right stays. Fix the line, don't rewrite the section.
@@ -1721,13 +1722,19 @@ export function applyCoherence(content, ops, origin, found, ranges, { dates = nu
     const fresh = [];
     const seen = new Set();
     let nextId = Math.max(0, ...ops.map(o => o.id)) + 1;
+    // (0.15.16) The final read never moves a line: a whole-line edit that puts another day's text on a dated line is
+    // a swap, and code keeps dated lists in date order.
+    const dayOf = (t) => (String(t ?? '').match(/\bDays?\s+\d+(?:\s*-\s*\d+)?/) || [''])[0].replace(/\s+/g, ' ');
+    const swaps = (oldLine, f) => f.type === 'edit' && (f.find === null || f.find === undefined) && dayOf(oldLine) && dayOf(f.text) && dayOf(oldLine) !== dayOf(f.text);
     for (const f of found) {
         const o = origin[f.line - 1];
         if (!o || seen.has(f.line)) continue;
         seen.add(f.line);
         if ('orig' in o) {
             if (!lines[o.orig]?.trim()) continue;
-            fresh.push({ type: f.type === 'add' ? 'edit' : f.type, line: o.orig + 1, find: f.type === 'edit' ? f.find : null, text: f.type === 'remove' ? '' : f.text, reason: f.reason, id: nextId++, source: 'coherence' });
+            if (swaps(lines[o.orig], f)) continue;
+            const text = f.type === 'remove' ? '' : (f.find === null || f.find === undefined ? fitIndent(String(f.text).split('\n'), lines[o.orig]).join('\n') : f.text);
+            fresh.push({ type: f.type === 'add' ? 'edit' : f.type, line: o.orig + 1, find: f.type === 'edit' ? f.find : null, text, reason: f.reason, id: nextId++, source: 'coherence' });
             continue;
         }
         const op = byId.get(o.op);
@@ -1735,6 +1742,7 @@ export function applyCoherence(content, ops, origin, found, ranges, { dates = nu
         if (!edits.has(op.id)) edits.set(op.id, { result: op.result.slice(), reasons: [] });
         const e = edits.get(op.id);
         const cur = op.result[o.k];
+        if (swaps(cur, f)) continue;
         // (0.15.15) A Knows item that holds his words (quoted, tagged "him") is never cut by the final read.
         if (f.type === 'remove' && /["“][^"”]{6,}["”][^()]*\((?:him|he)\b/i.test(cur || '')) continue;
         if (f.type === 'remove') e.result[o.k] = null;
