@@ -1576,7 +1576,7 @@ A LINE IN ANOTHER SECTION
 
 ALWAYS
 - Write the <source> first: one line per scene the line rests on, its [#number] and a few of its words in quotes, copied letter for letter (six to twelve words, enough to find it), never the whole scene line. Code checks the words against the chat. Then write the line from those scenes and nothing else.
-- A Speech, Wants, PERSONALITY or INTIMACY line needs scenes from two different days in its source, or the character's own words saying it is theirs ("I always…", "I want…", "that's how I am"). What happened once is Shared history's.
+- A Speech, Wants, PERSONALITY or INTIMACY line needs scenes from two different days in its source, or the character's own words saying it is theirs ("I always…", "I want…", "that's how I am"). What happened once is Shared history's. This is for what the line newly says: words kept from the old line, or only put in the past tense, need no new source.
 - Facts only from the scenes, the log, the card and, for a canon character's earlier self, the source. No motives or feelings nobody shows.
 - Plain words in the card's own flat style: no literary turns, no lines that land. Body parts by their plain word.
 - Nothing about how ${u} looks, or what he wears or carries.
@@ -1595,7 +1595,7 @@ A line that should go: <change type="remove" line="186"><reason>why</reason></ch
 Only lines listed under THE LINES TO REWRITE. If every one of them is right as it is, return only <none/>.`;
 }
 
-export function portraitUserPrompt({ card, title, entry = '', targets, scenes = '', cut = false, log = [], ops = [], storyDate = '', days = '', notebook = [], problems = [] }) {
+export function portraitUserPrompt({ card, title, entry = '', targets, scenes = '', cut = false, log = [], ops = [], storyDate = '', days = '', notebook = [], problems = [], kept = [] }) {
     const parts = [];
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
     const list = [...(targets?.fields || []), ...(targets?.general || [])].sort((a, b) => a.index - b.index);
@@ -1608,7 +1608,7 @@ export function portraitUserPrompt({ card, title, entry = '', targets, scenes = 
     if (days) parts.push(days);
     if (problems.length) {
         parts.push(`YOUR REWRITE OF THESE LINES BROKE A RULE. Write each again, source first, so it holds; leave out a line you can't give a source for:\n${problems.map(p => `line ${p.line}: ${p.text}\n${p.problems.map(t => `  - ${t}`).join('\n')}`).join('\n')}`);
-        parts.push('Return a <change> block for each line listed above, or <none/> if none of them should change.');
+        parts.push(`Return a <change> block only for the line${problems.length === 1 ? '' : 's'} listed here (${problems.map(p => p.line).join(', ')}), or <none/> if none of them should change.${kept.length ? ` Your rewrite${kept.length === 1 ? '' : 's'} of line${kept.length === 1 ? '' : 's'} ${kept.join(', ')} passed and ${kept.length === 1 ? 'is' : 'are'} kept as you wrote ${kept.length === 1 ? 'it' : 'them'}; don't return ${kept.length === 1 ? 'it' : 'them'}.` : ''} A line you leave out keeps your first rewrite, flagged for the player.`);
         return parts.join('\n\n');
     }
     parts.push(`Rewrite the lines that no longer say how ${title} is with them now. Return only <change> blocks, or <none/>.`);

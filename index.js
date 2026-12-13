@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.7'; // keep in step with manifest.json
+const VERSION = '0.15.8'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -951,6 +951,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
                     card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
                     ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
                     problems: flaggedP.map(x => ({ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems })),
+                    kept: placedP.filter(o => !o.invalid && !flaggedP.some(x => x.o === o)).map(o => o.line),
                 }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: 'portrait fix', calls, onProgress: progress('fixing the rewritten lines') });
                 } catch (err) {
                     if (signal?.aborted) throw err;
