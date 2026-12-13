@@ -735,7 +735,7 @@ const CHECKS = `NAMES AND CONTRADICTIONS
 
 const KEEP_IT_SHORT = `KEEP IT SHORT AND PLAIN
 The roleplay model reads the whole card on every turn, so every line costs on every reply, and it copies the way the card is written.
-- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line holds one beat: the one that changed where the two stand, with the words that changed it, quoted, in one sentence. Every other beat is left out, however big; a stance from the scene is in Knows. Pick the beat, then write the line once. Don't count or trim lines: one scene, one line.
+- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line holds one beat: the one that changed where the two stand, with the words that changed it, quoted, in one sentence, even where older lines on the card hold more. Every other beat is left out, however big; a stance from the scene is in Knows. Pick the beat, then write the line once. Don't count or trim lines: one scene, one line.
 - The date is enough. Leave out clock times unless the time itself matters (a deadline, a near miss).
 - Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no phrase that only makes sense if you remember the scene.
 - Write like the rest of the card: flat facts. No literary turns, no lines that land, no summing up, no clothes, rooms, weather or other colour.
@@ -1564,7 +1564,7 @@ SAY WHO THEY ARE, NOT WHICH WORDS WERE USED
 
 THE ENTRY'S FIELD LINES
 - Each is a description of how things stand now, in two to five plain sentences. Now: where they stand with ${u} and what the character does with him now. Wants: what they want from him now. Hides: what they hide from him now (drop anything he has since been told). Speech: how they talk to him now (the voice, how much, who leads, in front of other people). Any other field keeps its own job.
-- Rewrite the whole line. Keep what still holds from the old line, in its own words, drop what has ended, and leave out what happened when (that is Shared history's job). Now carries no date. In the other fields, a date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
+- Rewrite the whole line. Keep what still holds from the old line, in its own words, drop what has ended, and leave out what happened when (that is Shared history's job). Now carries no date, even when the old Now line has them: drop them. In the other fields, a date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
 - Keep the line's bullet and label exactly as they are.
 - Each thing is said once. Now, Wants, Hides and Speech don't repeat each other, Shared history, INTIMACY or SOCIAL WORLD.
 
@@ -1575,7 +1575,7 @@ A LINE IN ANOTHER SECTION
 - A line that is right as it is: leave it out of your reply.
 
 ALWAYS
-- Write the <source> first: copy the scene lines the line rests on, word for word with their [#numbers]. Then write the line from them and nothing else.
+- Write the <source> first: one line per scene the line rests on, its [#number] and a few of its words in quotes, copied letter for letter (six to twelve words, enough to find it), never the whole scene line. Code checks the words against the chat. Then write the line from those scenes and nothing else.
 - A Speech, Wants, PERSONALITY or INTIMACY line needs scenes from two different days in its source, or the character's own words saying it is theirs ("I always…", "I want…", "that's how I am"). What happened once is Shared history's.
 - Facts only from the scenes, the log, the card and, for a canon character's earlier self, the source. No motives or feelings nobody shows.
 - Plain words in the card's own flat style: no literary turns, no lines that land. Body parts by their plain word.
@@ -1587,7 +1587,7 @@ ALWAYS
 WHAT TO RETURN
 One block per line you change, numbered as in the card:
 <change type="edit" line="186">
-<source>the scene lines it rests on, copied word for word with their [#numbers]</source>
+<source>[#1044] "six to twelve words from that scene", one line per scene</source>
 <new>the whole line as it should read, with its bullet and label</new>
 <reason>which earlier self it describes, if any</reason>
 </change>
