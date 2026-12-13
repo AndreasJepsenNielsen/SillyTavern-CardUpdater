@@ -501,12 +501,12 @@ The date only, without the clock time.
 Plain words, events not interpretation. Keep each line short. For a text, a note or a screen, say who read it; being in the room is not reading it.
 - End every line with the message it comes from, as the story part numbers it, and a few words from that message that show what the line says, copied letter for letter in quotes: (#412: "she sets the key on the counter"). From two messages: (#412: "…", #415: "…"). The card only takes a line whose quoted words are in the message it names; code checks every one. A line taken from a summary, which has no numbers, ends "(summary)", and can't go on the card.
 - Words someone said go in quotes exactly as the message has them, never reworded inside the quotes. What ${u} said is logged as his words, in quotes, not as what they mean. An order or a remark about the conversation ("leave her out of this") is not a fact about the person it names.
-- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them. This holds in the middle of a fight too: a warning (you might still lose me), a condition, a refusal to answer until something, a feeling he says he will keep having. One sentence of his per Stance line, the whole sentence in quotes: two such sentences are two Stance lines. Before you finish, read each thing ${u} said in this part once more: a sentence about where he stands that has no Stance line yet gets one. An order for that moment (come over, explain it to me) is not a stance: log it as a plain line.
+- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them. This holds in the middle of a fight too: a warning (you might still lose me), a condition, a refusal to answer until something, a feeling he says he will keep having. One sentence of his per Stance line, the whole sentence in quotes: two such sentences are two Stance lines. Before you finish, read each thing ${u} said in this part once more: a sentence about where he stands that has no Stance line yet gets one. An order or demand for that moment or that conversation (come over, explain it to me, answer the question first) is not a stance: log it as a plain line.
 - Log what was said and done. A guess or a suspicion is logged as the character's own ("she wonders what he saw"), never as what happened; a joke is logged as a joke, with who said it.
 - A plan or an arrangement for later is logged as a plan ("set dinner for Tuesday 3 June"), never as if it happened. Only a later scene that shows it happen gets its own line.
 - Several messages sent in one go are one text: one line per occasion, not per bubble. A phone screen often shows earlier texts again above the new one: log only the texts sent in this scene, on the day they were sent.
 - When a relationship or an arrangement ends, the "Lasting" line says so in plain words ("ended the arrangement with Ellis"), using what the character said about it ("two years, ended", "I'm done", "it's over"), not only the steps that led there.
-- When someone says something that changes how two people stand with each other, give their words, and give the other person's answer with it.
+- When someone says something that changes how two people stand with each other, give their words, and give the other person's answer with it. When one asks the other why, log the answer that stood at the end in the answerer's own words, quoted whole.
 - Name who did or said what exactly as the story says. If the story doesn't make clear who did something, write "unclear who" rather than guessing a name.
 - Keep who did what to whom exactly as the story has it, and name the act as the story describes it. Never turn one act into another (touching into sex, a kiss into more), and never merge two people's acts into one.
 - When the story contradicts itself (a slip in who did something, an object in two places at once), keep what the rest of the scene supports, or write "unclear".
@@ -1402,7 +1402,9 @@ export function linesToTest(content, { now = [], ops = [], skip = null } = {}) {
     }
     const things = new Set();
     for (const t of changed) {
-        for (const m of t.matchAll(/\b(?:[Tt]he|[Hh]is|[Hh]er|[Tt]heir)\s+(?:[A-Z][a-z]+(?:'s)?\s+)?([a-z][a-z-]{4,})\b/g)) if (!THING_STOP.has(m[1])) things.add(m[1]);
+        // (0.15.17) The noun after the/his/her/their, past one name or hyphenated word ("the two-year arrangement",
+        // "The Ellis arrangement").
+        for (const m of t.matchAll(/\b(?:[Tt]he|[Hh]is|[Hh]er|[Tt]heir)\s+(?:[A-Z][\w'’]*\s+|[a-z]+-[a-z]+\s+)?([a-z][a-z]{4,})\b/g)) if (!THING_STOP.has(m[1])) things.add(m[1]);
     }
     for (const w of things) terms.push(new RegExp(`\\b${w}\\b`, 'i'));
     if (!terms.length) return [];
@@ -2090,9 +2092,9 @@ const SAMPLE_LINE_RE = /^\s*(?:[-*•]\s*)?(?:\d+[.)]\s*)?(?:\([^)]{0,80}\)\s*)?
 /** Gives new bullet lines the indentation of the line they sit with when the model left it out. */
 function fitIndent(newLines, ref) {
     const r = String(ref ?? '').match(BULLET_RE);
-    const indent = r ? r[1] : '';
-    if (!indent) return newLines;
-    return newLines.map(l => (/^(?:[-*•]|\d+[.)])\s/.test(l) ? indent + l : l));
+    if (!r) return newLines;
+    // (0.15.17) A bulleted line takes the indent of the line it replaces, whatever indent the model gave it.
+    return newLines.map(l => (/^\s*(?:[-*•]|\d+[.)])\s/.test(l) ? r[1] + l.trimStart() : l));
 }
 
 function tidyLine(line) {
@@ -2297,17 +2299,20 @@ export function fitBullets(content, ops) {
     for (const op of ops) {
         if (op.invalid || op.type === 'remove' || !Array.isArray(op.result) || !op.result.length) continue;
         const anchor = lines[op.index] ?? '';
-        op.result = op.result.map((l, k) => {
-            if (!plain(l)) return l;
+        const out = [];
+        op.result.forEach((l, k) => {
+            if (!plain(l)) { out.push(l); return; }
             let ref = null;
-            const prev = op.result.slice(0, k).reverse().find(x => x.trim());
+            const prev = out.slice().reverse().find(x => x.trim());
             if (prev && bulletOf(prev)) ref = bulletOf(prev);
             else if (k === 0 && op.type === 'edit' && bulletOf(anchor)) ref = bulletOf(anchor);
-            else if (k === 0 && op.type === 'add' && bulletOf(anchor) && bulletOf(nextText(op.index))) ref = bulletOf(anchor);
-            if (!ref) return l;
+            // (0.15.17) Added after the last item of a list (a heading follows): a dated line is one more item.
+            else if (k === 0 && op.type === 'add' && bulletOf(anchor) && (bulletOf(nextText(op.index)) || DATEISH_RE.test(l.trim()))) ref = bulletOf(anchor);
+            if (!ref) { out.push(l); return; }
             op.bulletFit = true;
-            return `${ref[1]}${ref[2]} ${l.trim()}`;
+            out.push(`${ref[1]}${ref[2]} ${l.trim()}`);
         });
+        op.result = out;
     }
     return ops;
 }
