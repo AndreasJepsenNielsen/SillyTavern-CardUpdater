@@ -163,8 +163,11 @@ test('story pieces, later run: only after the log ends; summarised messages read
     const { items } = U.storyItems(CHAT, STORE, { userName: 'Leon', since: 1 });
     assert.deepEqual(items.map(x => x.kind + x.from), ['message2', 'message3', 'message4', 'message5', 'message6'], 'ghosted message 2 is read, the user-hidden note is not');
     const fromStart = U.storyItems(CHAT, STORE, { userName: 'Leon', since: -1 }).items;
-    assert.equal(fromStart[0].kind, 'summary', 'a dated snippet starting after the log end is used');
-    assert.equal(fromStart[1].from, 3);
+    assert.deepEqual(fromStart.map(x => x.kind + x.from), ['message0', 'message1', 'message2', 'message3', 'message4', 'message5', 'message6'], '0.13.0: the messages a snippet covers are read, since log lines must quote them');
+    const gone = [{ is_user: false, is_system: true, name: 'Narrator', mes: 'x' }, { is_user: false, is_system: true, name: 'Narrator', mes: 'y' }, { is_user: false, is_system: true, name: 'Narrator', mes: 'z' }, ...CHAT.slice(3)];
+    const fallback = U.storyItems(gone, STORE, { userName: 'Leon', since: -1 }).items;
+    assert.equal(fallback[0].kind, 'summary', 'a snippet stands in only where its messages are gone');
+    assert.equal(fallback[1].from, 3);
 });
 
 test('filter: names in text or Physics row, plus the player\'s messages next to a kept reply', () => {
@@ -1488,7 +1491,8 @@ test('0.11: a kept half of an old line next to an unrelated new sentence is flag
     assert.equal(U.joinedSentences('Talks fast. Swears.', 'Talks fast. With Sam she goes quiet.'), null, 'the per-person sentence is allowed');
     assert.equal(U.joinedSentences('She paints every night.', 'She paints every night. Painting keeps her steady.'), null, 'shares a word');
     const w = U.opWarnings({ id: 1, type: 'edit', kind: 'fears', label: 'FEARS', oldLine, result: [newLine] });
-    assert.ok(w.warnings.some(x => x.startsWith('Joins two sentences that may not belong together')) && !w.untick);
+    assert.ok(w.problems.some(x => x.startsWith('Joins a sentence onto one it has nothing to do with')) && w.untick, '0.13.0: a problem, not a warning');
+    assert.equal(U.joinedSentences('- Paid mistress of Ellis. He is her only client.', '- Paid mistress. He is her only client.'), null, 'a kept sentence with words cut is not a new one');
 });
 
 test('0.11: two lines in one entry that say the same, or a label twice, are found', () => {
@@ -1593,7 +1597,7 @@ test('0.12.0: log lines without a message number, or with a quote the story part
 
 test('0.12.0: the log prompt asks for message numbers and exact words; changes open with their source', () => {
     const log = U.logSystemPrompt('Jules', 'Leon');
-    assert.ok(log.includes('End every line with the numbers of the messages it comes from') && log.includes('never reworded inside the quotes'));
+    assert.ok(log.includes('End every line with the message it comes from') && log.includes('copied letter for letter in quotes') && log.includes('never reworded inside the quotes'));
     const sys = U.systemPrompt('Leon');
     assert.ok(sys.includes('Write the <source> first') && sys.includes('<source>the log lines this change rests on'));
     assert.ok(sys.includes('needs log lines from two different days in its source'));
@@ -1615,7 +1619,11 @@ test('0.12.0: a change with no source, or a source not in the log, is a problem'
     assert.ok(U.opWarnings(marked, { src: { ...SRC, log: [...SRC_LOG, '- Day 39: Jules said "never again". (#2) [quote not found]'] } }).problems.some(p => p.includes('[quote not found]')));
     const dates = srcOp({ type: 'edit', line: 4, text: '1. Alone: paints.', sourceText: '' });
     assert.ok(dates.invalid, 'an edit that changes nothing is invalid, not checked');
-    assert.deepEqual(U.opWarnings({ ...srcOp({ type: 'edit', line: 13, text: '- Wants: out.' }), source: 'coherence' }, { src: SRC }).problems, [], 'the final read adds no facts and needs no source');
+    // 0.13.0: the final read needs no source while it only cuts; a word it adds needs a quoted message.
+    assert.ok(U.opWarnings({ ...srcOp({ type: 'edit', line: 13, text: '- Wants: out.' }), source: 'coherence' }, { src: SRC }).problems.some(p => p.startsWith('Adds words the line didn\'t have (out)')));
+    const line13 = srcOp({ type: 'edit', line: 13, text: '- Wants: out.' }).oldLine;
+    const cut = line13.replace(/[,;] [^,;]*\.?$/, '.');
+    if (cut !== line13) assert.deepEqual(U.opWarnings({ ...srcOp({ type: 'edit', line: 13, text: cut }), source: 'coherence' }, { src: SRC }).problems, [], 'a cut needs no source');
 });
 
 test('0.12.0: a Knows line from his words needs his words quoted', () => {
@@ -1872,7 +1880,8 @@ test('0.12.3: the code checks run on every line of the card', () => {
     assert.ok(!found.some(f => f.index === 13), 'sample lines keep their own words');
     assert.ok(!found.some(f => f.index === 17), 'two lines about the same person are not the same line');
     assert.ok(!found.some(f => f.index === 25), 'a range in a source tag has no one day');
-    assert.equal(found.length, 4, JSON.stringify(found.map(f => [f.index + 1, f.kind])));
+    assert.ok(at(23, 'nowdate'), '0.13.0: a Now line with a date');
+    assert.equal(found.length, 5, JSON.stringify(found.map(f => [f.index + 1, f.kind])));
 });
 
 test('0.12.3: a quote is found with a stutter or an ellipsis left out, not with words added', () => {
@@ -1889,9 +1898,9 @@ test('0.12.3: what someone said is quoted, and a quote must be in the story', ()
     const unquoted = U.opWarnings({ ...base, result: ['  - Day 39 - Tuesday 24 June: she told him a no to Theo starts questions that end at his door.'] }, { src });
     assert.ok(unquoted.problems.some(p => p.startsWith('Records what was said without their words')), JSON.stringify(unquoted.problems));
     const invented = U.opWarnings({ ...base, result: ['  - Day 39 - Tuesday 24 June: she told him "a no starts questions that end at your door."'] }, { src });
-    assert.ok(invented.problems.some(p => p.startsWith('Quote not in the story')), JSON.stringify(invented.problems));
+    assert.ok(invented.problems.some(p => p.startsWith('Quote not in the chat')), JSON.stringify(invented.problems));
     const right = U.opWarnings({ ...base, result: ['  - Day 39 - Tuesday 24 June: she gave him why: "a no starts questions, and I didn\'t have a no in me that could survive them."'] }, { src });
-    assert.ok(!right.problems.some(p => /without their words|Quote not in the story/.test(p)), JSON.stringify(right.problems));
+    assert.ok(!right.problems.some(p => /without their words|Quote not in the chat/.test(p)), JSON.stringify(right.problems));
 });
 
 test('0.12.3: a change is checked against its own entry and the lines about that person elsewhere', () => {
@@ -1963,4 +1972,113 @@ test('0.12.3: cuts for size: only beats nothing refers to and lines another line
     assert.deepEqual(U.verifyCuts([{ line: 7, kept: 'a line the card does not have' }], c, after.text), [], 'a repeat needs the line that holds it');
     const built = U.cardAfter(content, [{ id: 5, type: 'add', index: 15, result: ['  - Day 3 - Monday 19 May: written in this run.'] }]);
     assert.ok(!U.sizeCandidates(built, { original, logAll }).some(x => x.text.includes('written in this run')), 'lines this run wrote are never cut');
+});
+
+// ---------------------------------------------------------------- 0.13.0: sources quoted from the chat, the gate
+
+const QCHAT = [
+    { is_user: false, name: 'Narrator', mes: '[ 🕰️ 2:00 PM | 🗓️ Day 39 - Tuesday 24 June | 📍 Flat ]\nThe knock lands on your door a little before two, three raps, spaced evenly.' },
+    { is_user: true, mes: 'I say "You\'ll get your answer when I get mine."' },
+    { is_user: false, name: 'Narrator', mes: 'She texts him: "Don\'t come. I moved out on Thursday."<!-- GFX_START --><div><span>11:47 PM</span></div><div>You read me and went quiet for two days.</div><!-- GFX_END -->' },
+];
+
+test('0.13.0: a log line quotes the message it names, checked against that message as it was kept', () => {
+    const lines = U.checkLogLines([
+        '- Day 39 - Tuesday 24 June: she knocked at his door. (#0: "three raps, spaced evenly")',
+        '- Day 39 - Tuesday 24 June: she knocked at his door. (#0)',
+        '- Day 39 - Tuesday 24 June: she said "I never knocked twice" (#0)',
+        '- Day 39 - Tuesday 24 June: she texted that she moved out. (#1: "I moved out on Thursday")',
+        '- Day 38: she texted "You read me and went quiet for two days." (#2)',
+    ], [], QCHAT);
+    assert.equal(lines[0], '- Day 39 - Tuesday 24 June: she knocked at his door. (#0: "three raps, spaced evenly")');
+    assert.ok(lines[1].endsWith('[no quote]'), lines[1]);
+    assert.ok(lines[2].endsWith('[quote not found]'), lines[2]);
+    assert.ok(!/\[/.test(lines[3].slice(-20)), 'a message either side of the one named counts');
+    assert.ok(!/\[/.test(lines[4].slice(-20)), 'a phone bubble is not glued to the time above it');
+    assert.equal(U.tagless('<div><span>11:47 PM</span></div><div>You read me</div>').split('\n').filter(Boolean).join('|'), '11:47 PM|You read me');
+});
+
+test('0.13.0: a change that adds anything needs a source line whose quote is in the message it names', () => {
+    const base = { id: 1, type: 'add', kind: 'relationships', label: 'RELATIONSHIPS / SAM', list: 'shared history', oldLine: '', source: 'update', result: ['  - Day 39 - Tuesday 24 June: she moved out and told Theo by text.'] };
+    const src = { chat: QCHAT, log: ['- Day 39 - Tuesday 24 June: she texted that she moved out. (#2: "I moved out on Thursday")', '- Day 39 - Tuesday 24 June: she texted that she moved out. (#2)'] };
+    const bare = U.opWarnings({ ...base, sourceText: src.log[1] }, { src });
+    assert.ok(bare.problems.some(p => p.startsWith('No line of its source quotes a message')), JSON.stringify(bare.problems));
+    const quoted = U.opWarnings({ ...base, sourceText: src.log[0] }, { src });
+    assert.ok(!quoted.problems.some(p => /quotes a message|Source not in/.test(p)), JSON.stringify(quoted.problems));
+    const cq = U.chatQuotes('- Day 35: she painted. (summary)', QCHAT);
+    assert.ok(cq.summaryOnly && !cq.quoted.length, 'a summary line backs nothing');
+    // A rewrite to the rules needs no new source while it keeps to the line's own words.
+    const lint = { id: 2, type: 'edit', kind: 'relationships', label: 'RELATIONSHIPS / SAM', source: 'lint', oldLine: '  - Days 32-33: seven texts in two sittings; he read them.', sourceText: '' };
+    assert.ok(!U.opWarnings({ ...lint, result: ['  - Days 32-33: texted him on Day 32 and Day 33; he read them.'] }, { src }).problems.length);
+    assert.ok(U.opWarnings({ ...lint, result: ['  - Days 32-33: texted him on Day 32 and Day 33, begging; he blocked her.'] }, { src }).problems.some(p => p.startsWith('Adds words the line didn\'t have')));
+    // Text typed in the review is the user's: no source rules, the other rules still.
+    const mine = U.opWarnings({ ...base, sourceText: '', userEdited: true, result: ['  - Day 39 - Tuesday 24 June: she moved out, 3:00 PM.'] }, { src });
+    assert.ok(!mine.problems.some(p => /source|quote/i.test(p)) && mine.problems.some(p => p.startsWith('Clock time')), JSON.stringify(mine.problems));
+    assert.ok(!U.opWarnings({ id: 3, type: 'remove', source: 'gate', oldLine: 'x', index: 1 }, { src }).problems.length, 'the gate\'s own changes have nothing to check');
+});
+
+test('0.13.0: a removal written from the story quotes the message that ends the line, or names the line that holds it', () => {
+    const lines = ['A', '- Lives in the penthouse with Theo paying the rent.', '- Lives in the penthouse; Theo pays the rent.'];
+    const src = { chat: QCHAT, lines };
+    const op = { id: 1, type: 'remove', source: 'update', index: 2, line: 3, oldLine: lines[2], reason: 'no longer true', sourceText: '' };
+    assert.ok(U.opWarnings(op, { src }).problems.some(p => p.startsWith('Removes a line without a source')));
+    assert.ok(!U.opWarnings({ ...op, sourceText: '- Day 39: she moved out. (#2: "I moved out on Thursday")' }, { src }).problems.length);
+    assert.ok(!U.opWarnings({ ...op, sourceText: 'line 2' }, { src }).problems.length, 'line 2 already says it');
+});
+
+test('0.13.0: a quote in a new line must be in a kept message, not the log or another swipe', () => {
+    const chat = [{ is_user: false, mes: 'She says "Not tonight."', swipes: ['She says "Not tonight."', 'She says "Maybe tomorrow, then."'] }];
+    const op = { id: 1, type: 'add', kind: 'relationships', label: 'RELATIONSHIPS / SAM', list: 'shared history', oldLine: '', source: 'dates', result: [] };
+    const w = q => U.opWarnings({ ...op, source: 'coherence', result: [`  - Day 2 - Sunday 18 May: she said "${q}"`] }, { src: { chat, log: [`- Day 2: she said "${q}" (#0)`] } });
+    assert.ok(w('Maybe tomorrow, then').problems.some(p => p.startsWith('Quote not in the chat')), 'a swipe that was not kept');
+    assert.ok(!w('Not tonight').problems.some(p => p.startsWith('Quote not in the chat')));
+    const cache = {};
+    assert.ok(U.quoteInChat('Not tonight', chat, cache) && cache.quotes.get('Not tonight') === true, 'answers are kept for the next look');
+});
+
+test('0.13.0: a numbered line keeps its number; one-scene traits, dated Now lines and Knows order are checked on the whole card', () => {
+    const card = ['MAYA', '', 'PERSONALITY', '2. With her closest person: Sam.', '', 'INTIMACY', '- Since he pinned her hands once, she takes orders.', '- Level and exact, said once, no begging.', '', 'RELATIONSHIPS', '', 'SAM',
+        '- Now: on Day 30 he ended it.', '- Knows:', '  - his terms: no Theo (him, Days 30-31).', '  - he grew up by the sea (Day 8 - Saturday 24 May).', '  - his words on Day 39 - Tuesday 24 June: "That Tuesday might still cost you me."', '  - he texted Rue "J says hi" (Day 14 - Friday 30 May).', '', 'APPEARANCE', '- Tall.'].join('\n');
+    const [op] = U.resolveOps(card, [{ id: 1, type: 'edit', line: 4, find: null, text: 'With her closest person: nobody, since Sam ended it.' }], U.updatableRanges(card));
+    assert.ok(op.result[0].startsWith('2. With her closest person: nobody') && op.numberFit, op.result[0]);
+    const found = U.cardLint(card).map(e => [e.index + 1, e.kind]);
+    assert.ok(found.some(([n, k]) => n === 7 && k === 'once'), JSON.stringify(found));
+    assert.ok(!found.some(([n]) => n === 8), '"said once," is how she talks, not one occasion');
+    assert.ok(found.some(([n, k]) => n === 13 && k === 'nowdate'));
+    assert.ok(found.some(([n, k]) => n === 18 && k === 'order'), 'a Knows item without a tag goes by the one day it names');
+    assert.ok(!found.some(([n]) => n === 15), 'an item learned over several days is not checked for order');
+    assert.equal(U.knowsDay('  - his terms (him, Days 30-31).'), null);
+    assert.equal(U.knowsDay('  - his terms (him, Days 30-31).', { ranges: true }), 30, 'for placing a new item, a range counts from its start');
+});
+
+test('0.13.0: a block of dated list items becomes one change per item, each where its date goes', () => {
+    const card = ['MAYA', '', 'RELATIONSHIPS', '', 'SAM', '- Knows:', '  - he grew up by the sea (him, Day 8 - Saturday 24 May).', '  - he took Sofia home (him, Day 15 - Saturday 31 May).', '  - his terms: no Theo (him, Days 30-31).', '- Wants: him back.', '', 'APPEARANCE', '- Tall.'].join('\n');
+    const ops = U.resolveOps(card, [{ id: 1, type: 'add', line: 9, find: null, text: '  - his words on Day 39 - Tuesday 24 June: "That Tuesday might still cost you me."\n  - he texted Rue "J says hi" (Day 14 - Friday 30 May).', source: 'update', sourceText: 's' }], U.updatableRanges(card));
+    assert.equal(ops.length, 2);
+    const day39 = ops.find(o => o.result[0].includes('Day 39'));
+    const day14 = ops.find(o => o.result[0].includes('Day 14'));
+    assert.equal(day39.line, 9, 'after the last item');
+    assert.equal(day14.line, 7, 'after Day 8, before Day 15');
+    assert.ok(day14.splitFrom === 1 && day14.sourceText === 's');
+    assert.equal(U.cardLint(U.applyOps(card, ops)).filter(e => e.kind === 'order').length, 0);
+});
+
+test('0.13.0: per line in a block, a line that records speech needs quotes; quoted words count less toward length', () => {
+    const op = { id: 1, type: 'add', kind: 'relationships', label: 'RELATIONSHIPS / SAM', list: 'shared history', oldLine: '', source: 'coherence', sourceText: '' };
+    const w = U.opWarnings({ ...op, result: ['  - Day 36: he texted "Remember to eat."', '  - Day 39: she gave him why: a no starts questions that end at his door.'] });
+    assert.ok(w.problems.some(p => p.startsWith('Records what was said without their words')));
+    const long = `  - his words (him, Day 39): "${'word '.repeat(60).trim()}"`;
+    assert.ok(!U.opWarnings({ ...op, list: 'knows', result: [long] }).problems.some(p => p.startsWith('The new line is')), 'a long quote of his words');
+    assert.ok(U.opWarnings({ ...op, list: 'knows', result: [`  - ${'word '.repeat(55).trim()}`] }).problems.some(p => p.startsWith('The new line is 56 words long')));
+});
+
+test('0.13.0: the prompts ask for quoted sources, removals with a source, and say the second round is the last', () => {
+    const up = U.systemPrompt('Leon');
+    assert.ok(up.includes('a change that adds anything needs a source line whose quoted words are in the message it names'));
+    assert.ok(up.includes('A removal\'s <source> is the log line that shows it is no longer true'));
+    assert.ok(up.includes('<source>the log line that shows it is no longer true, copied with its message number and quote; or "line 40"'));
+    const fx = U.fixUserPrompt({ card: 'C', title: 'T', sections: [], log: [], trackers: '', storyDate: '', ops: [], problems: [], stale: [], round: 2 });
+    assert.ok(fx.startsWith('SECOND AND LAST ROUND.'));
+    assert.ok(U.fixSystemPrompt('Leon').includes('A stale line with no change and no <holds> is removed.'));
+    assert.ok(U.opsCheckSystemPrompt('Leon').includes('drawn from one scene, in any section, Now and Wants included'));
 });

@@ -333,10 +333,21 @@ bigger one (GLM 5.3 instead of GLM 5.3 Flash); reading the story keeps the cheap
 
 ## Sources
 
-Every log line ends with the numbers of the messages it comes from ("(#412)"), or "(summary)", and gives words
-people said in quotes exactly as the message has them. Each quote is looked up in the story part it came from: a
-quote that isn't there gets **[quote not found]** on the line, and a line with no number **[no source]**. Neither
-can back a change.
+The model never rewrites the card. It returns edits only: add, change or remove, each with a line number and a
+source quoted from the chat. Code applies them and copies every other line exactly.
+
+Every log line ends with the message it comes from and a few words from that message, in quotes, copied letter for
+letter: `(#412: "she sets the key on the counter")`, or "(summary)". Each quote is looked up in the message it
+names (or the one either side), as that message was kept: the chosen reply, not its other swipes and not its state
+block. A quote that isn't there gets **[quote not found]**, a line with numbers but no quote from them
+**[no quote]**, a line with no number **[no source]**. None of these can back a change, and neither can a summary
+line. When a run reads again from a day, it reads the messages themselves, also where a summary covers them, so
+every line can quote one. Phone texts are read bubble by bubble, so a text can be quoted without the time above it.
+
+A change that adds anything (a new line, or words the old line didn't have) needs a source line whose quoted words
+are in the message it names. A change that only cuts words or puts them in the past tense needs none. A removal
+quotes the message that shows the line is no longer true, or names the line that already says it. Every quote in a
+new line must be in a kept message of the chat.
 
 Every change opens with its **source**: the log lines it rests on, copied word for word (the rewrite of how they
 are with you quotes the scene lines with their numbers). The review shows the source under each change; it is never
@@ -379,8 +390,8 @@ reports:
 It also reads the whole card against the log and lists lines that are no longer true and that no change covers
 (a "she has none" the story has ended, a rule that was broken).
 
-Then the fix step: the flagged changes and the outdated lines in the ticked sections go back to the updating model
-once, with what the check found. For each flagged change it sends a corrected version, drops it, or keeps it and
+Then the fix step: the flagged changes and the outdated lines in the ticked sections go back to the updating model,
+with what the check found, for up to two rounds (see **Nothing that fails is saved** below). For each flagged change it sends a corrected version, drops it, or keeps it and
 says why the check is wrong; for each outdated line it sends a change. The corrected and new changes are checked
 once more. The review says what happened ("Fix: 3 fixed, 1 dropped, 2 outdated lines changed"), and a change
 that still has a problem comes unticked, with the problem shown. Dropped changes are listed at the bottom.
@@ -396,8 +407,33 @@ the problem itself. A line already on the card that fails goes to the fix step, 
 original card is only listed, never rewritten, so the author's words stay as they are. Whatever is left shows at
 the top of the review under **Lines already on the card that break a rule**.
 
+Also checked on the whole card (0.13.0): a Now line with a date, and a trait or habit built from one occasion
+("since he pinned her hands once") in PERSONALITY, INTIMACY, SPEECH, SMALL HABITS, ORDINARY DAY, LIKES, COPING and
+the Speech, Wants, Now and Hides lines of an entry. A Knows item without a source tag goes in order by the one day
+it names. A numbered line keeps its number when a change rewrites it. A sentence a change joins onto a kept one it
+has nothing to do with is a problem.
+
+If the card's stored original already carries an update stamp (a card put back by hand used to become the
+original), which lines are the author's isn't known, and the whole-card checks fix every line; the review says so.
+A card put back by hand as one of its kept versions now counts as a restore, and the original stays the author's.
+
+**Nothing that fails is saved** (0.13.0). After the check, everything that fails a check (the code's or the check
+step's) goes to the fix step; what still fails after the fix goes back once more, in a second and last round. Then
+the gate: a change that still fails is dropped, so its line stays as it was (listed under "Dropped after the
+check"); a line already on the card that still breaks a rule is removed (or moved, if all it breaks is date order);
+a stale line the check found that no round fixed or kept is removed. The gate runs again after the final read and
+the cuts: a change the final read revised that now fails goes back to its version from before. In the review, a
+change that fails is **Blocked** and can't be ticked; a removal by the gate can't be unticked, but you can rewrite
+the line in its box, and your version is checked and saved if it passes. Save is blocked while anything ticked
+fails. Lines written before a change that the fix step neither rewrote nor showed to still hold are listed, not
+removed: they were never shown to fail. A change outside the ticked sections, or in PERSONALITY, comes ticked when
+it only cuts or puts words in the past tense.
+
+**Save run report** writes the card as it will be saved, every change with whether it is ticked, blocked or
+dropped and why, the log lines used and every model reply to a text file.
+
 Turn these off with **Check each draft** and **Fix what the check finds**. Tighten drafts get the check without
-the fix.
+the fix; Tighten rewrites sections whole and isn't part of an update.
 
 ## Size and Tighten
 

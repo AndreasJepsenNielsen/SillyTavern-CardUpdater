@@ -17,12 +17,13 @@ import {
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
     cardLint, relatedLines, sizeCandidates, cutSystemPrompt, cutUserPrompt, parseCuts, verifyCuts, changeDayOf, holdsVerified,
+    describeOp,
 } from './updater.js';
 import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.12.3'; // keep in step with manifest.json
+const VERSION = '0.13.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -217,10 +218,13 @@ async function syncBaseline(key, current) {
     const h = String(stringHash(current));
     if (st.saved[key] === h) return false;
     const known = st.saved[key] !== undefined || getOriginal(key) !== null;
-    if (known) st.originals[key] = current;
+    // (0.13.0) A card put back by hand as one of its kept versions is a restore: the original stays the author's card.
+    const norm = t => String(t ?? '').replace(/\r/g, '').trim();
+    const restored = (st.versions[key] || []).some(v => norm(v.content) === norm(current));
+    if (known && !restored) st.originals[key] = current;
     st.saved[key] = h;
     await ctx().saveMetadata();
-    return known;
+    return known && !restored;
 }
 
 function editedNote(edited) {
@@ -641,7 +645,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             const lastDate = firstMsg && firstMsg.from > 0 ? storyDateFrom(c.chat, firstMsg.from - 1) : '';
             const reply = await sendWithRetry(s, sys, logUserPrompt({ name: card.title, names: card.names, text: chunk.text, lastDate }), { signal, reasoning: s.logThinking });
             done++;
-            return checkLogLines(parseLog(reply), chunk.items);
+            return checkLogLines(parseLog(reply), chunk.items, c.chat);
         });
         let parts;
         try {
@@ -678,7 +682,10 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     // The card before its first update in this chat: an edit that cuts the author's words is a problem. The entry
     // for the player character is written in play, so it doesn't count.
     const originalText = getOriginal(plan.key) ?? content;
-    const original = originalLineSet(originalText);
+    // (0.13.0) A stored original that already carries an update stamp is not the author's card (a card put back by
+    // hand used to become the original), so which lines are the author's isn't known: every line counts as carried over.
+    const authorKnown = !canonStamp(originalText);
+    const original = authorKnown ? originalLineSet(originalText) : new Set();
     const contentLines = content.split(/\r?\n/);
     for (const i of personaEntryLines(content, personaNames)) original.delete(contentLines[i].trim());
     const tier = cardTier(originalText, s.cardLimit);
@@ -693,7 +700,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         storyDate: storyDateFrom(c.chat),
         tokens: approxTokens(content.length),
         limit: tier.limit,
-        tier, original,
+        tier, original, authorKnown,
     };
     // Where he stands, or a term he set, in his words: every one must end up in the Knows list of his entry.
     job.stances = stanceLines(job.log);
@@ -720,7 +727,9 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     }
     const parsed = parseOps(reply);
     // What a change's <source> may quote: the log, the notebook, the tracker rows and the update's own "true now" lines.
-    job.src = { log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat };
+    // (0.13.0) The card's lines, for a removal that names the line that already says it; where the run started
+    // reading, for finding quotes in the newest messages first.
+    job.src = { log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
     const raws = [['Model reply', reply]];
 
@@ -931,226 +940,433 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         console.error(LOG, err);
         result.cuts = { ran: true, failed: err?.message || String(err) };
     }
+    // Step 6 (0.13.0): nothing that fails a check is saved, whichever step wrote it.
+    finalGate(job, result);
     renderOpsReview(job, result, parsed, block, { took: elapsed, logInfo: { key: plan.key, appliedTo: log.lines.length, newLines }, edited });
 }
 
 /**
- * The check pass over a list of changes, then the fix step for what it found, then a check of the fixes.
- * @returns {Promise<{ops: object[], dropped: object[], stale: object[], general: object[], check: object, fix: object, recheck: object, conflicts: string[], raws: [string, string][]}>}
+ * Every code check on a set of changes (0.13.0): each change's own problems, and the whole-card checks on the card
+ * the changes make. A whole-card problem on a line a change wrote is that change's problem (unless the change only
+ * carried it over from a line of the original card); a problem on a line already on the card is returned, with the
+ * lines of the original card apart: those are listed, never rewritten.
+ * @returns {{carried: object[], listed: object[]}}
+ */
+function codeCheck(job, ops) {
+    const personaNames = nameVariants(ctx().name1 || '');
+    const ignore = [...(job.card.names || []), ...personaNames];
+    const live = ops.filter(o => !o.invalid && !o.dropped);
+    const aft = cardAfter(job.content, live);
+    const contentLines = job.content.split(/\r?\n/);
+    const labels = lineLabels(job.content);
+    if (!job.lintBefore) {
+        job.lintBefore = new Map();
+        for (const e of cardLint(job.content, { dates: job.dates })) {
+            if (!job.lintBefore.has(e.index)) job.lintBefore.set(e.index, new Set());
+            job.lintBefore.get(e.index).add(e.kind);
+        }
+    }
+    const byId = new Map(live.map(o => [o.id, o]));
+    const onOps = new Map();
+    const carried = [];
+    const listed = [];
+    for (const e of cardLint(aft.text, { dates: job.dates })) {
+        const o = aft.origin[e.index];
+        const oo = e.other !== undefined ? aft.origin[e.other] : null;
+        const opId = o && 'op' in o && o.op != null ? o.op : (oo && 'op' in oo && oo.op != null && (e.kind === 'repeat' || e.kind === 'order') ? oo.op : null);
+        if (opId != null) {
+            const op = byId.get(opId);
+            // An edit of a line from the original card keeps the author's words: what that line already broke isn't the change's.
+            const inherited = op && op.type === 'edit' && job.original && job.original.has(String(op.oldLine ?? '').trim()) && job.lintBefore.get(op.index)?.has(e.kind);
+            if (inherited) continue;
+            if (!onOps.has(opId)) onOps.set(opId, []);
+            if (!onOps.get(opId).includes(e.problem)) onOps.get(opId).push(e.problem);
+            continue;
+        }
+        if (!o || !('orig' in o)) continue;
+        const line = contentLines[o.orig];
+        const list = job.original && job.original.has(line.trim()) ? listed : carried;
+        const same = list.find(x => x.index === o.orig);
+        if (same) {
+            same.problem += ` ${e.problem}`;
+            same.kinds.push(e.kind);
+        } else list.push({ line: o.orig + 1, index: o.orig, label: labels[o.orig], text: line.trim(), problem: e.problem, kind: e.kind, kinds: [e.kind] });
+    }
+    const retold = retellings(live, ignore);
+    for (const op of live) {
+        if (op.source === 'dates' || op.kind === 'canon') {
+            delete op.codeProblems;
+            continue;
+        }
+        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
+        const all = [...w.problems, ...(onOps.get(op.id) || []).filter(t => !w.problems.includes(t))];
+        if (all.length) op.codeProblems = all;
+        else delete op.codeProblems;
+    }
+    return { carried, listed };
+}
+
+/** Whether a change still fails a check: one the code finds, or one the check step found and no fix answered. */
+function failing(op) {
+    return !op.invalid && !op.dropped && op.source !== 'dates' && op.kind !== 'canon' && ((op.found || []).length > 0 || (op.codeProblems || []).length > 0);
+}
+
+/**
+ * The gate (0.13.0): what still fails after the fix rounds is not saved. A change that fails is dropped, so its line
+ * stays as it was (a stance he stated stays in the review, blocked); a line already on the card that still breaks a
+ * rule, or still rests on what ended, gets a removal that can't be unticked (a line out of date order is moved instead).
+ * @returns {{ops: object[], dropped: object[], removed: object[], blocked: object[]}}
+ */
+function gate(job, ops, { before = [], stale = [], why = 'two fix rounds' } = {}) {
+    let list = ops;
+    codeCheck(job, list);
+    const dropped = [];
+    const blocked = [];
+    // Problems that come from other changes (one event told in too many places, two lines alike, date order) can
+    // go away when those changes go: drop what fails on its own first, then look again.
+    const relational = t => /^(?:Retells the|Says the Day|Says the same thing as line|Out of date order)/.test(t);
+    const ownFail = op => failing(op) && ((op.found || []).length > 0 || (op.codeProblems || []).some(t => !relational(t)));
+    for (const pass of [1, 2]) {
+        if (pass === 2) codeCheck(job, list.filter(o => !o.dropped));
+        for (const op of list) {
+            if (op.dropped || blocked.includes(op) || !failing(op) || (pass === 1 && !ownFail(op))) continue;
+            dropOrBlock(op);
+        }
+    }
+    function dropOrBlock(op) {
+        const reasons = [...(op.codeProblems || []), ...(op.found || []).map(f => `${FOUND_TEXT[f.kind] || f.kind}: ${f.text}`)];
+        if (isStanceItem(op, job.stances)) {
+            op.blocked = reasons;
+            blocked.push(op);
+            return;
+        }
+        op.dropped = `Still fails after ${why}: ${reasons.join(' ')}`.slice(0, 600);
+        op.gateDropped = true;
+        dropped.push(op);
+    }
+    list = resolveOps(job.content, list.filter(o => !o.dropped), job.ranges, { dates: job.dates });
+    for (const op of list) {
+        const b = blocked.find(x => x.id === op.id);
+        if (b) op.blocked = b.blocked;
+    }
+    const lint = codeCheck(job, list);
+    const busy = new Set(list.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
+    // Only in the sections the run updates: a line elsewhere stays as it is, and is listed.
+    const allowed = new Set();
+    for (const r of job.ranges) for (let i = r.start + 1; i < r.end; i++) allowed.add(i);
+    const outside = [];
+    const inside = (i, what) => {
+        if (allowed.has(i)) return true;
+        outside.push(what);
+        return false;
+    };
+    let nextId = Math.max(0, ...list.map(o => (Number.isInteger(o.id) ? o.id : 0))) + 1;
+    const fresh = [];
+    const lines = job.content.split(/\r?\n/);
+    for (const x of lint.carried) {
+        if (busy.has(x.index) || !inside(x.index, `line ${x.line} (${x.label}): ${x.text} — ${x.problem}`)) continue;
+        busy.add(x.index);
+        if (x.kinds.every(k => k === 'order')) {
+            // Out of date order: the line moves, word for word, to where its date goes.
+            fresh.push({ id: nextId++, type: 'remove', line: x.line, find: null, text: '', source: 'gate', gateKind: 'move', reason: `Moved into date order. ${x.problem}` });
+            fresh.push({ id: nextId++, type: 'add', line: Math.max(1, x.line - 1), find: null, text: lines[x.index], source: 'gate', gateKind: 'moved', reason: 'Moved into date order: the same line, word for word.' });
+            continue;
+        }
+        fresh.push({ id: nextId++, type: 'remove', line: x.line, find: null, text: '', source: 'gate', gateKind: 'lint', reason: `Still breaks a rule after ${why}: ${x.problem}` });
+    }
+    for (const x of before) {
+        if (busy.has(x.index) || !inside(x.index, `line ${x.index + 1} (${x.label}): ${x.text.trim()} — rests on something that ended or changed`)) continue;
+        busy.add(x.index);
+        fresh.push({ id: nextId++, type: 'remove', line: x.index + 1, find: null, text: '', source: 'gate', gateKind: 'before', reason: `Still rests on something that ended or changed after ${why}: not rewritten, and no log line from that day or later shows it still holds.` });
+    }
+    for (const x of stale) {
+        if (busy.has(x.line - 1) || !inside(x.line - 1, `line ${x.line} (${x.label}): ${x.text}`)) continue;
+        busy.add(x.line - 1);
+        fresh.push({ id: nextId++, type: 'remove', line: x.line, find: null, text: '', source: 'gate', gateKind: 'stale', reason: `The check found it no longer true and ${why} didn't fix it: ${x.text}`.slice(0, 400) });
+    }
+    if (fresh.length) list = resolveOps(job.content, [...list, ...fresh], job.ranges, { dates: job.dates });
+    for (const op of list) {
+        const b = blocked.find(x => x.id === op.id);
+        if (b) op.blocked = b.blocked;
+    }
+    return { ops: list, dropped, removed: list.filter(o => o.source === 'gate' && !o.invalid), blocked, outside };
+}
+
+/**
+ * The gate once more over the card as it will be saved (0.13.0), after the final read and the cuts: a change the
+ * final read revised that now fails goes back to how it was before; whatever still fails is dropped or removed.
+ */
+function finalGate(job, result) {
+    codeCheck(job, result.ops);
+    let reverted = 0;
+    for (const op of result.ops) {
+        if (!failing(op) || op.blocked || !op.coherence?.prev) continue;
+        const why = op.coherence.reason;
+        Object.assign(op, op.coherence.prev);
+        delete op.coherence;
+        op.coherenceReverted = why || 'it failed a check';
+        reverted++;
+    }
+    const g = gate(job, result.ops, { why: 'the final read' });
+    result.ops = g.ops;
+    result.dropped.push(...g.dropped);
+    const gs = result.gate || { dropped: 0, removed: 0, moved: 0, blocked: 0 };
+    result.gate = {
+        dropped: gs.dropped + g.dropped.length,
+        removed: g.removed.filter(o => o.gateKind !== 'moved').length,
+        moved: g.removed.filter(o => o.gateKind === 'moved').length,
+        blocked: g.blocked.length,
+        reverted,
+        outside: g.outside,
+    };
+}
+
+/**
+ * The check pass over a list of changes, then up to two fix rounds for what fails, each followed by a check of the
+ * fixes, then the gate: whatever still fails is not saved (0.13.0).
+ * @returns {Promise<object>}
  */
 async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed, progress }) {
     const c = ctx();
     const title = job.card.title;
-    const out = { ops: firstOps, dropped: [], stale: [], missing: [], missingLeft: [], stances: [], lint: [], lintListed: [], before: [], general: [], check: { ran: false }, fix: { ran: false }, recheck: { ran: false }, conflicts: [], raws: [] };
+    const out = { ops: firstOps, dropped: [], stale: [], missing: [], missingLeft: [], stances: [], lint: [], lintListed: [], before: [], beforeHeld: new Set(), staleHeld: new Set(), general: [], check: { ran: false }, fix: { ran: false }, recheck: { ran: false }, rounds: [], gate: null, conflicts: [], raws: [] };
+    const personaNames = nameVariants(c.name1 || '');
+    const say = what => status?.text(`${title} (${counter}): ${what}… ${elapsed()}`);
     // The rewrite of how they are with the player character comes from the scenes, not the log, so the log check skips it.
     const live = firstOps.filter(op => !op.invalid && op.source !== 'dates' && op.source !== 'portrait');
+    let ops = firstOps;
     // Stances from the log that no change puts on the card (checked in code, so it holds even when the check misses it).
-    const personaNamesC = nameVariants(c.name1 || '');
-    const aft0 = cardAfter(job.content, firstOps.filter(o => !o.invalid));
-    out.stances = missingStances(job.stances || [], aft0.text, personaNamesC);
-    // Every code check on every line of the card (0.12.3). A line already on the card that fails goes to the fix
-    // step; a line from the original card is listed, never rewritten; a line a change wrote gets the problem itself.
-    const labels0 = lineLabels(job.content);
-    const lintOps = new Map();
-    for (const e of cardLint(aft0.text, { dates: job.dates })) {
-        const o = aft0.origin[e.index];
-        const oo = e.other !== undefined ? aft0.origin[e.other] : null;
-        const opId = o && 'op' in o ? o.op : (oo && 'op' in oo && (e.kind === 'repeat' || e.kind === 'order') ? oo.op : null);
-        if (opId != null) {
-            if (e.kind === 'repeat' || e.kind === 'order') {
-                if (!lintOps.has(opId)) lintOps.set(opId, []);
-                lintOps.get(opId).push(e.problem);
-            }
-            continue;
-        }
-        if (!o || !('orig' in o)) continue;
-        const line = job.content.split(/\r?\n/)[o.orig];
-        const item = { line: o.orig + 1, label: labels0[o.orig], text: line.trim(), problem: e.problem, kind: e.kind };
-        const list = job.original && job.original.has(line.trim()) ? out.lintListed : out.lint;
-        const same = list.find(x => x.line === item.line);
-        if (same) same.problem += ` ${item.problem}`;
-        else list.push(item);
-    }
-    // Lines that may rest on something that ended, the pass for lines no longer true didn't change, and didn't
-    // keep with a log line from that day or later: the fix step rewrites, removes, or keeps them with such a line.
-    const touched0 = new Set(firstOps.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
+    out.stances = missingStances(job.stances || [], cardAfter(job.content, firstOps.filter(o => !o.invalid)).text, personaNames);
+    // Every code check on every line of the card (0.12.3): a line already on the card that fails goes to the fix step;
+    // a line from the original card is listed, never rewritten; a line a change wrote gets the problem itself.
+    const lint0 = codeCheck(job, ops);
+    out.lint = lint0.carried;
+    out.lintListed = lint0.listed;
+    // Lines that may rest on something that ended, the pass for lines no longer true didn't change, and didn't keep
+    // with a log line from that day or later: the fix step rewrites, removes, or keeps them with such a line.
+    const touchedIn = list => new Set(list.filter(o => !o.invalid && !o.dropped && o.type !== 'add').map(o => o.index));
+    const touched0 = touchedIn(firstOps);
     out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), job.logAll || job.log, job.changeDay)));
-    if (!s.checkDrafts || (!live.length && !job.notebook.length && !out.stances.length && !out.lint.length && !out.before.length)) return out;
-    const say = what => status?.text(`${title} (${counter}): ${what}… ${elapsed()}`);
 
-    say('checking the changes');
-    let found;
-    try {
-        const related = new Map(live.map(o => [o.id, relatedLines(job.content, o.index)]));
-        const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: job.notebook, related }), {
-            signal, reasoning: s.checkThinking, onProgress: progress('checking the changes'),
-        });
-        out.raws.push(['Check reply', reply]);
-        found = parseOpsCheck(reply);
-        out.check = found ? { ran: true, problems: found.problems.length, staleFound: found.stale.length } : { ran: true, failed: 'The check reply could not be read.' };
-        if (found) out.missing = [...new Set(found.missing)];
-    } catch (err) {
-        if (signal?.aborted) throw err;
-        console.error(LOG, err);
-        out.check = { ran: true, failed: err?.message || String(err) };
-        return out;
-    }
-    if (!found) return out;
-    for (const p of found.problems) {
-        const op = live.find(o => o.id === p.id);
-        if (op) (op.found ||= []).push({ kind: p.kind, text: p.text });
-        else out.general.push(p);
+    // The check, once, over every change and the whole card.
+    let checked = null;
+    if (s.checkDrafts && (live.length || job.notebook.length || out.stances.length || out.lint.length || out.before.length)) {
+        say('checking the changes');
+        try {
+            const related = new Map(live.map(o => [o.id, relatedLines(job.content, o.index)]));
+            const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: job.notebook, related }), {
+                signal, reasoning: s.checkThinking, onProgress: progress('checking the changes'),
+            });
+            out.raws.push(['Check reply', reply]);
+            checked = parseOpsCheck(reply);
+            out.check = checked ? { ran: true, problems: checked.problems.length, staleFound: checked.stale.length } : { ran: true, failed: 'The check reply could not be read.' };
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            console.error(LOG, err);
+            out.check = { ran: true, failed: err?.message || String(err) };
+        }
     }
     const lines = job.content.split(/\r?\n/);
     const labels = lineLabels(job.content);
-    const allowed = new Set();
-    for (const r of job.ranges) for (let i = r.start + 1; i < r.end; i++) allowed.add(i);
-    const editable = new Set();
-    for (const r of editableRanges(job.content)) for (let i = r.start + 1; i < r.end; i++) editable.add(i);
-    const touched = new Set(firstOps.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
-    for (const i of job.portraitLines || []) touched.add(i);
-    const staleSeen = new Set();
-    out.stale = found.stale
-        .filter(x => x.line >= 1 && x.line <= lines.length && lines[x.line - 1].trim() && !touched.has(x.line - 1) && !staleSeen.has(x.line) && staleSeen.add(x.line))
-        .map(x => ({ line: x.line, text: x.text, label: labels[x.line - 1], quote: lines[x.line - 1].trim(), allowed: allowed.has(x.line - 1), editable: editable.has(x.line - 1) }));
-    out.check.staleFound = out.stale.length;
-
-    // Changes that couldn't be placed (quoted words not in the line, no such line) can be fixed too.
-    const broken = firstOps.filter(o => o.invalid && /not in line|has no line|is blank/.test(o.invalid));
-    for (const op of broken) op.found = [{ kind: 'placement', text: op.invalid }];
-    // Rule breaks the code finds (a chain of dates, a clock time, a wrong day label…) go to the fix step too.
-    const personaNames = nameVariants(c.name1 || '');
-    const retold = retellings(firstOps, [...(job.card.names || []), ...personaNames]);
-    for (const op of live) {
-        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
-        const extra = lintOps.get(op.id) || [];
-        if (w.problems.length || extra.length) op.codeProblems = [...w.problems, ...extra.filter(t => !w.problems.includes(t))];
+    if (checked) {
+        out.missing = [...new Set(checked.missing)];
+        for (const p of checked.problems) {
+            const op = live.find(o => o.id === p.id);
+            if (op) (op.found ||= []).push({ kind: p.kind, text: p.text });
+            else out.general.push(p);
+        }
+        const allowed = new Set();
+        for (const r of job.ranges) for (let i = r.start + 1; i < r.end; i++) allowed.add(i);
+        const editable = new Set();
+        for (const r of editableRanges(job.content)) for (let i = r.start + 1; i < r.end; i++) editable.add(i);
+        const touched = touchedIn(firstOps);
+        for (const i of job.portraitLines || []) touched.add(i);
+        const staleSeen = new Set();
+        out.stale = checked.stale
+            .filter(x => x.line >= 1 && x.line <= lines.length && lines[x.line - 1].trim() && !touched.has(x.line - 1) && !staleSeen.has(x.line) && staleSeen.add(x.line))
+            .map(x => ({ line: x.line, text: x.text, label: labels[x.line - 1], quote: lines[x.line - 1].trim(), allowed: allowed.has(x.line - 1), editable: editable.has(x.line - 1) }));
+        out.check.staleFound = out.stale.length;
     }
-    const flagged = [...live.filter(op => op.found?.length || op.codeProblems?.length), ...broken];
+    // Changes that couldn't be placed (quoted words not in the line, no such line) can be fixed too.
+    for (const op of firstOps.filter(o => o.invalid && /not in line|has no line|is blank/.test(o.invalid))) op.found = [{ kind: 'placement', text: op.invalid }];
     const fixable = out.stale.filter(x => x.editable);
     out.missingLeft = out.missing.slice();
-    if (!s.fixDrafts || (!flagged.length && !fixable.length && !out.missing.length && !out.stances.length && !out.lint.length && !out.before.length)) return out;
+    const staleLeft = () => fixable.filter(x => !x.fixedBy && !out.staleHeld.has(x.line - 1) && !touchedIn(ops).has(x.line - 1));
+    const beforeLeft = () => {
+        const t = touchedIn(ops);
+        return out.before.filter(x => !t.has(x.index) && !out.beforeHeld.has(x.index));
+    };
 
-    say(`fixing ${[flagged.length ? `${flagged.length} change${flagged.length === 1 ? '' : 's'}` : '', fixable.length ? `${fixable.length} stale line${fixable.length === 1 ? '' : 's'}` : '', out.missing.length ? `${out.missing.length} missing notebook line${out.missing.length === 1 ? '' : 's'}` : '', out.stances.length ? `${out.stances.length} missing stance${out.stances.length === 1 ? '' : 's'}` : '', out.lint.length ? `${out.lint.length} line${out.lint.length === 1 ? '' : 's'} breaking a rule` : '', out.before.length ? `${out.before.length} line${out.before.length === 1 ? '' : 's'} written before the change` : ''].filter(Boolean).join(', ')}`);
-    let fixReply;
-    try {
-        fixReply = await sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
-            card: job.numbered, title, sections: job.sections, log: job.log, trackers: job.trackers, storyDate: job.storyDate,
-            ops: [...live, ...broken].sort((a, b) => a.id - b.id),
-            problems: flagged.flatMap(op => [...(op.found || []).map(f => ({ id: op.id, ...f })), ...(op.codeProblems || []).map(t => ({ id: op.id, kind: 'rule', text: t }))]),
-            stale: fixable, missing: out.missing, notebook: job.notebook, stances: out.stances,
-            lint: out.lint, before: out.before, changeDay: Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : '',
-            tokens: job.tokens, limit: job.limit, days: job.days,
-        }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('fixing what the check found') });
-        out.raws.push(['Fix reply', fixReply]);
-    } catch (err) {
-        if (signal?.aborted) throw err;
-        console.error(LOG, err);
-        out.fix = { ran: true, failed: err?.message || String(err) };
-        return out;
-    }
-    const fx = parseOps(fixReply);
-    out.conflicts.push(...fx.conflicts);
-    const summary = { ran: true, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0, stancesAdded: 0, refused: 0, lintFixed: 0, beforeFixed: 0, beforeHeld: 0 };
-    // Lines written before the change that the fix step kept, with a log line from that day or later.
-    const fixHolds = parseHolds(fixReply);
-    out.beforeHeld = new Set(out.before.filter(x => holdsVerified(fixHolds.get(x.index + 1), job.logAll || job.log, job.changeDay)).map(x => x.index));
-    summary.beforeHeld = out.beforeHeld.size;
-    let ops = [...firstOps];
-    for (const d of fx.drops) {
-        const op = ops.find(o => o.id === d.ref && !o.dropped);
-        if (!op) continue;
-        // A stance he stated is never dropped: it stays in the review, unticked, with the reason.
-        if (isStanceItem(op, job.stances)) {
-            op.dropRefused = d.reason || 'no reason given';
-            summary.refused++;
-            continue;
+    // Up to two fix rounds for what fails, each followed by a check of what it wrote (0.13.0).
+    for (let round = 1; round <= 2; round++) {
+        const lint = codeCheck(job, ops);
+        const flagged = ops.filter(o => failing(o) || (o.invalid && (o.found || []).some(f => f.kind === 'placement') && !o.fixTried));
+        const lintLeft = lint.carried;
+        const bLeft = beforeLeft();
+        const sLeft = staleLeft();
+        const mLeft = out.missingLeft;
+        const stLeft = missingStances(job.stances || [], cardAfter(job.content, ops.filter(o => !o.invalid && !o.dropped)).text, personaNames);
+        if (!flagged.length && !lintLeft.length && !bLeft.length && !sLeft.length && !mLeft.length && !stLeft.length) break;
+        if (!s.fixDrafts) break;
+        if (round === 1) out.lint = lintLeft;
+        const what = [
+            flagged.length ? `${flagged.length} change${flagged.length === 1 ? '' : 's'}` : '',
+            sLeft.length ? `${sLeft.length} stale line${sLeft.length === 1 ? '' : 's'}` : '',
+            mLeft.length ? `${mLeft.length} missing notebook line${mLeft.length === 1 ? '' : 's'}` : '',
+            stLeft.length ? `${stLeft.length} missing stance${stLeft.length === 1 ? '' : 's'}` : '',
+            lintLeft.length ? `${lintLeft.length} line${lintLeft.length === 1 ? '' : 's'} breaking a rule` : '',
+            bLeft.length ? `${bLeft.length} line${bLeft.length === 1 ? '' : 's'} written before the change` : '',
+        ].filter(Boolean).join(', ');
+        say(`${round === 1 ? 'fixing' : 'fixing again (last round)'} ${what}`);
+        const liveNow = ops.filter(o => !o.dropped && (!o.invalid || flagged.includes(o)) && o.source !== 'dates');
+        let fixReply;
+        try {
+            fixReply = await sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
+                card: job.numbered, title, sections: job.sections, log: job.log, trackers: job.trackers, storyDate: job.storyDate,
+                ops: liveNow.slice().sort((a, b) => a.id - b.id),
+                problems: flagged.flatMap(op => [...(op.found || []).map(f => ({ id: op.id, ...f })), ...(op.codeProblems || []).map(t => ({ id: op.id, kind: 'rule', text: t }))]),
+                stale: sLeft, missing: mLeft, notebook: job.notebook, stances: stLeft,
+                lint: lintLeft, before: bLeft, changeDay: Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : '',
+                tokens: job.tokens, limit: job.limit, days: job.days, round,
+            }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') });
+            out.raws.push([round === 1 ? 'Fix reply' : 'Fix reply, second round', fixReply]);
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            console.error(LOG, err);
+            out.rounds.push({ round, failed: err?.message || String(err) });
+            if (round === 1) out.fix = { ran: true, failed: err?.message || String(err) };
+            break;
         }
-        op.dropped = d.reason || 'Dropped after the check.';
-        summary.dropped++;
-    }
-    for (const k of fx.keeps) {
-        const op = ops.find(o => o.id === k.ref && !o.dropped);
-        if (!op || !op.found?.length) continue;
-        op.disputed = k.reason || 'The updater says the change is right as it is.';
-        summary.kept++;
-    }
-    let nextId = Math.max(0, ...ops.map(o => o.id)) + 1;
-    const revisedIds = new Set();
-    for (const raw of fx.ops) {
-        const target = raw.ref !== null ? ops.find(o => o.id === raw.ref) : null;
-        if (target) {
-            if (target.dropped || revisedIds.has(target.id)) continue;
-            const firstFound = [...(target.found || []), ...(target.codeProblems || []).map(t => ({ kind: 'rule', text: t }))];
-            const next = { ...raw, id: target.id, source: target.source, fixed: true, firstFound, firstText: target.type === 'remove' ? '' : target.result.join('\n'), firstType: target.type };
-            delete next.ref;
-            ops[ops.indexOf(target)] = next;
-            revisedIds.add(target.id);
-            summary.fixed++;
-        } else if (raw.ref === null && raw.lint !== null && raw.lint !== undefined) {
-            const id = nextId++;
-            ops.push({ ...raw, id, source: 'lint', lintFor: raw.lint });
-            revisedIds.add(id);
-            summary.lintFixed++;
-        } else if (raw.ref === null && raw.before !== null && raw.before !== undefined) {
-            const id = nextId++;
-            ops.push({ ...raw, id, source: 'before', beforeFor: raw.before });
-            revisedIds.add(id);
-            summary.beforeFixed++;
-        } else if (raw.ref === null && raw.stance?.length) {
-            const id = nextId++;
-            ops.push({ ...raw, id, source: 'stance' });
-            revisedIds.add(id);
-            summary.stancesAdded++;
-        } else if (raw.ref === null && raw.missing?.length) {
-            const id = nextId++;
-            ops.push({ ...raw, id, source: 'missing', missingFor: raw.missing.filter(n => n >= 1 && n <= out.missing.length) });
-            revisedIds.add(id);
-            summary.missingAdded++;
-        } else if (raw.ref === null) {
-            const id = nextId++;
-            ops.push({ ...raw, id, source: 'stale', staleFor: raw.stale ?? (raw.type === 'add' ? null : raw.line) });
-            revisedIds.add(id);
-            summary.staleFixed++;
+        for (const op of flagged) if (op.invalid) op.fixTried = true;
+        const fx = parseOps(fixReply);
+        out.conflicts.push(...fx.conflicts);
+        const summary = { ran: true, round, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0, stancesAdded: 0, refused: 0, lintFixed: 0, beforeFixed: 0, beforeHeld: 0, staleHeld: 0 };
+        // Lines written before the change (and stale lines) that the fix step kept, with a log line from that day or later.
+        const fixHolds = parseHolds(fixReply);
+        for (const x of bLeft) {
+            if (holdsVerified(fixHolds.get(x.index + 1), job.logAll || job.log, job.changeDay)) {
+                out.beforeHeld.add(x.index);
+                summary.beforeHeld++;
+            }
         }
-    }
-    out.fix = summary;
-    out.dropped = ops.filter(o => o.dropped);
-    // Place every change again together, so two changes to one line are caught.
-    ops = resolveOps(job.content, ops.filter(o => !o.dropped), job.ranges, { dates: job.dates });
-    out.ops = ops;
-    for (const x of out.stale) {
-        const by = ops.find(o => !o.invalid && o.source === 'stale' && (o.staleFor === x.line || (o.type !== 'add' && o.index === x.line - 1)));
-        if (by) x.fixedBy = by.id;
-    }
-    out.missingLeft = out.missing.filter((m, k) => !ops.some(o => !o.invalid && o.source === 'missing' && (o.missingFor || []).includes(k + 1)));
-
-    const recheck = ops.filter(o => revisedIds.has(o.id) && !o.invalid);
-    if (!recheck.length) return out;
-    say('checking the fixes');
-    try {
-        const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false }), opsCheckUserPrompt({
-            card: job.numbered, title, ops: ops.filter(o => !o.invalid), log: job.log, trackers: job.trackers, notebook: job.notebook, only: recheck,
-        }), { signal, reasoning: s.checkThinking, onProgress: progress('checking the fixes') });
-        out.raws.push(['Check reply for the fixes', reply]);
-        const again = parseOpsCheck(reply);
-        if (!again) {
-            out.recheck = { ran: true, failed: 'The check reply could not be read.' };
-            return out;
+        for (const x of sLeft) {
+            if (holdsVerified(fixHolds.get(x.line), job.logAll || job.log, null)) {
+                out.staleHeld.add(x.line - 1);
+                summary.staleHeld++;
+            }
         }
-        let n = 0;
-        for (const p of again.problems) {
-            const op = recheck.find(o => o.id === p.id);
+        for (const d of fx.drops) {
+            const op = ops.find(o => o.id === d.ref && !o.dropped);
             if (!op) continue;
-            (op.found ||= []).push({ kind: p.kind, text: p.text });
-            n++;
+            // A stance he stated is never dropped: it stays in the review, with the reason.
+            if (isStanceItem(op, job.stances)) {
+                op.dropRefused = d.reason || 'no reason given';
+                summary.refused++;
+                continue;
+            }
+            op.dropped = d.reason || 'Dropped after the check.';
+            summary.dropped++;
         }
-        out.recheck = { ran: true, problems: n, checked: recheck.length };
-    } catch (err) {
-        if (signal?.aborted) throw err;
-        console.error(LOG, err);
-        out.recheck = { ran: true, failed: err?.message || String(err) };
+        for (const k of fx.keeps) {
+            const op = ops.find(o => o.id === k.ref && !o.dropped);
+            if (!op || !failing(op)) continue;
+            op.disputed = k.reason || 'The updater says the change is right as it is.';
+            summary.kept++;
+        }
+        let nextId = Math.max(0, ...ops.map(o => (Number.isInteger(o.id) ? o.id : 0))) + 1;
+        const revisedIds = new Set();
+        const next = [...ops];
+        for (const raw of fx.ops) {
+            const target = raw.ref !== null ? next.find(o => o.id === raw.ref) : null;
+            if (target) {
+                if (target.dropped || revisedIds.has(target.id)) continue;
+                const firstFound = [...(target.firstFound || []), ...(target.found || []), ...(target.codeProblems || []).map(t => ({ kind: 'rule', text: t }))];
+                const rev = { ...raw, id: target.id, source: target.source, fixed: round, firstFound, firstText: target.firstText ?? (target.type === 'remove' ? '' : (target.result || []).join('\n')), firstType: target.firstType ?? target.type };
+                for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine']) if (target[k] !== undefined) rev[k] = target[k];
+                delete rev.ref;
+                next[next.indexOf(target)] = rev;
+                revisedIds.add(target.id);
+                summary.fixed++;
+            } else if (raw.ref === null && raw.lint !== null && raw.lint !== undefined) {
+                const id = nextId++;
+                next.push({ ...raw, id, source: 'lint', lintFor: raw.lint });
+                revisedIds.add(id);
+                summary.lintFixed++;
+            } else if (raw.ref === null && raw.before !== null && raw.before !== undefined) {
+                const id = nextId++;
+                next.push({ ...raw, id, source: 'before', beforeFor: raw.before });
+                revisedIds.add(id);
+                summary.beforeFixed++;
+            } else if (raw.ref === null && raw.stance?.length) {
+                const id = nextId++;
+                next.push({ ...raw, id, source: 'stance' });
+                revisedIds.add(id);
+                summary.stancesAdded++;
+            } else if (raw.ref === null && raw.missing?.length) {
+                const id = nextId++;
+                next.push({ ...raw, id, source: 'missing', missingFor: raw.missing.filter(n => n >= 1 && n <= mLeft.length).map(n => out.missing.indexOf(mLeft[n - 1]) + 1).filter(n => n > 0) });
+                revisedIds.add(id);
+                summary.missingAdded++;
+            } else if (raw.ref === null) {
+                const id = nextId++;
+                next.push({ ...raw, id, source: 'stale', staleFor: raw.stale ?? (raw.type === 'add' ? null : raw.line) });
+                revisedIds.add(id);
+                summary.staleFixed++;
+            }
+        }
+        out.rounds.push(summary);
+        if (round === 1) out.fix = { ...summary };
+        else {
+            for (const k of Object.keys(summary)) if (typeof summary[k] === 'number' && k !== 'round') out.fix[k] = (out.fix[k] || 0) + summary[k];
+            out.fix.rounds = 2;
+        }
+        out.dropped.push(...next.filter(o => o.dropped && !out.dropped.includes(o)));
+        // Place every change again together, so two changes to one line are caught.
+        ops = resolveOps(job.content, next.filter(o => !o.dropped), job.ranges, { dates: job.dates });
+        for (const x of out.stale) {
+            const by = ops.find(o => !o.invalid && o.source === 'stale' && (o.staleFor === x.line || (o.type !== 'add' && o.index === x.line - 1)));
+            if (by) x.fixedBy = by.id;
+        }
+        out.missingLeft = out.missing.filter((m, k) => !ops.some(o => !o.invalid && o.source === 'missing' && (o.missingFor || []).includes(k + 1)));
+
+        // The check of what this round wrote.
+        const recheck = ops.filter(o => revisedIds.has(o.id) && !o.invalid && o.source !== 'portrait');
+        if (!recheck.length || !s.checkDrafts) continue;
+        say(round === 1 ? 'checking the fixes' : 'checking the last fixes');
+        try {
+            const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false }), opsCheckUserPrompt({
+                card: job.numbered, title, ops: ops.filter(o => !o.invalid), log: job.log, trackers: job.trackers, notebook: job.notebook, only: recheck,
+                related: new Map(recheck.map(o => [o.id, relatedLines(job.content, o.index)])),
+            }), { signal, reasoning: s.checkThinking, onProgress: progress('checking the fixes') });
+            out.raws.push([round === 1 ? 'Check reply for the fixes' : 'Check reply for the second fixes', reply]);
+            const again = parseOpsCheck(reply);
+            if (!again) {
+                out.recheck = { ran: true, failed: 'The check reply could not be read.' };
+                continue;
+            }
+            let n = 0;
+            for (const p of again.problems) {
+                const op = recheck.find(o => o.id === p.id);
+                if (!op) continue;
+                (op.found ||= []).push({ kind: p.kind, text: p.text });
+                n++;
+            }
+            out.recheck = { ran: true, problems: n, checked: recheck.length, round };
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            console.error(LOG, err);
+            out.recheck = { ran: true, failed: err?.message || String(err) };
+        }
     }
+
+    // The gate: what still fails is not saved.
+    // Lines written before the change that no round answered stay as they are, listed: they were never shown to
+    // fail, only to rest on something that ended. Removing them unanswered would cut the author's lines wholesale.
+    out.beforeLeft = beforeLeft();
+    const g = gate(job, ops, { stale: staleLeft(), why: out.rounds.length >= 2 ? 'two fix rounds' : out.rounds.length === 1 ? 'the fix round' : 'the checks' });
+    out.ops = g.ops;
+    out.dropped.push(...g.dropped);
+    out.gate = { dropped: g.dropped.length, removed: g.removed.filter(o => o.gateKind !== 'moved').length, moved: g.removed.filter(o => o.gateKind === 'moved').length, blocked: g.blocked.length, outside: g.outside };
     return out;
 }
 
@@ -1202,23 +1418,14 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const tookText = () => (typeof took === 'function' ? took() : took);
     const personaNames = nameVariants(ctx().name1 || '');
     const ignoreNames = [...(card.names || []), ...personaNames];
+    // Every code check on the changes and the card they make (0.13.0): a change that fails is blocked, never ticked.
+    codeCheck(job, result.ops);
     const retold = retellings(result.ops, ignoreNames);
-    // Whole-card checks that land on a line a change wrote (the same thing said twice in a section, a list out of
-    // date order) count as that change's problem.
-    const aftAll = cardAfter(content, result.ops.filter(o => !o.invalid));
-    const lintProblems = new Map();
-    for (const e of cardLint(aftAll.text, { dates: job.dates })) {
-        if (e.kind !== 'repeat' && e.kind !== 'order') continue;
-        const o = aftAll.origin[e.index];
-        if (!o || !('op' in o) || o.op == null) continue;
-        if (!lintProblems.has(o.op)) lintProblems.set(o.op, []);
-        lintProblems.get(o.op).push(e.problem);
-    }
     const items = result.ops.filter(op => op.invalid !== 'It leaves the line as it is.' && !(op.source === 'dates' && op.invalid)).map((op) => {
         const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
-        const extra = (lintProblems.get(op.id) || []).filter(t => !w.problems.includes(t));
-        const problems = (op.found || []).length > 0 || extra.length > 0;
-        return { op, baseWarnings: w.warnings, problems: [...w.problems, ...extra], accept: !op.invalid && !w.untick && !problems };
+        const blocked = !op.invalid && op.source !== 'gate' && failing(op);
+        const locked = op.source === 'gate' && !op.invalid;
+        return { op, baseWarnings: w.warnings, blocked, locked, accept: locked || (!op.invalid && !w.untick && !blocked) };
     });
     items.sort((a, b) => (a.op.index ?? 1e9) - (b.op.index ?? 1e9) || (a.op.type === 'add') - (b.op.type === 'add') || a.op.id - b.op.id);
 
@@ -1228,7 +1435,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         // The chat preset deletes its notebook lines once the card is stamped: only stamp when they are all on the card.
         const unsureNotebook = job.notebook.length && (!result.check.ran || result.check.failed || result.missingLeft.length);
         // A stance he stated that the card doesn't hold: stamping lets the preset drop its notebook entry too.
-        const stancesLeft = missingStances(job.stances || [], cardAfter(content, result.ops.filter(o => !o.invalid)).text, personaNames);
+        const stancesLeft = missingStances(job.stances || [], cardAfter(content, result.ops.filter(o => !o.invalid && !failing(o))).text, personaNames);
         const unsure = unsureNotebook || stancesLeft.length > 0;
         const canonWarn = [];
         if (unsureNotebook) {
@@ -1237,24 +1444,15 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
                 : 'The check didn\'t run, so it isn\'t known whether every notebook line is on the card. Stamping lets the chat preset delete them.');
         }
         if (stancesLeft.length) canonWarn.push('Some of his stances aren\'t on the card yet (listed at the top). Stamping now lets the chat preset drop them from its notebook.');
-        items.push({ op: stamp, baseWarnings: canonWarn, accept: !unsure });
+        items.push({ op: stamp, baseWarnings: canonWarn, accept: !unsure, blocked: false, locked: false });
     }
 
-    const stale = result.stale.filter(x => !x.fixedBy);
-    // Lines the sweep was asked to answer, that name what ended or changed, and got neither a change nor a <holds>.
-    const sw0 = result.sweep || {};
-    const touchedNow = new Set(result.ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
-    const unanswered = (sw0.toTest || []).filter(x => x.named && !touchedNow.has(x.index) && !(sw0.holds && sw0.holds.has(x.index + 1)));
-    // Lines written before the change that nothing rewrote, removed, or kept with a log line from that day or later.
-    const unresolved = result.fix?.ran && (result.before || []).length
-        ? result.before.filter(x => !touchedNow.has(x.index) && !(result.beforeHeld && result.beforeHeld.has(x.index)))
-        : null;
+    const stale = result.stale.filter(x => !x.fixedBy && !(result.staleHeld && result.staleHeld.has(x.line - 1)) && !result.ops.some(o => o.source === 'gate' && !o.invalid && o.index === x.line - 1));
     const changeDay = Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : 'the change';
     const outdated = [
         ...stale.map(x => `line ${x.line} (${x.label}): ${x.text}${x.allowed ? '' : ' — not in the sections you ticked'}`),
-        ...(unresolved
-            ? unresolved.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — written before ${changeDay}; not rewritten, and not kept with a log line from that day or later`)
-            : unanswered.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — rests on something that ended or changed; the pass for lines no longer true didn't answer it`)),
+        ...(result.beforeLeft || []).filter(x => !result.ops.some(o => !o.invalid && o.type !== 'add' && o.index === x.index)).map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — written before ${changeDay}; the fix step neither rewrote it nor showed it still holds`),
+        ...((result.gate && result.gate.outside) || []).map(x => `${x} — not in the sections you ticked, so left as it is`),
         ...(parsed.conflicts || []), ...(result.conflicts || []),
     ];
     const missingHtml = result.missingLeft.length
@@ -1267,7 +1465,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const checkLine = (() => {
         const ch = result.check;
         if (!ch.ran) return '';
-        if (ch.failed) return `<div class="cu-warn">The check failed (${esc(ch.failed)}), so read every change carefully.</div>`;
+        if (ch.failed) return `<div class="cu-warn">The check failed (${esc(ch.failed)}), so only the code checks ran.</div>`;
         const parts = [];
         parts.push(ch.problems ? `${ch.problems} problem${ch.problems === 1 ? '' : 's'} in the changes` : 'no problems in the changes');
         if (ch.staleFound) parts.push(`${ch.staleFound} line${ch.staleFound === 1 ? '' : 's'} on the card no longer true`);
@@ -1279,28 +1477,38 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             const did = [];
             if (fx.fixed) did.push(`${fx.fixed} fixed`);
             if (fx.dropped) did.push(`${fx.dropped} dropped`);
-            if (fx.kept) did.push(`${fx.kept} kept as they were`);
+            if (fx.kept) did.push(`${fx.kept} the fix step disputed`);
             if (fx.staleFixed) did.push(`${fx.staleFixed} outdated line${fx.staleFixed === 1 ? '' : 's'} changed`);
+            if (fx.staleHeld) did.push(`${fx.staleHeld} outdated line${fx.staleHeld === 1 ? '' : 's'} kept with a log line`);
             if (fx.missingAdded) did.push(`${fx.missingAdded} change${fx.missingAdded === 1 ? '' : 's'} adding notebook lines`);
             if (fx.stancesAdded) did.push(`${fx.stancesAdded} change${fx.stancesAdded === 1 ? '' : 's'} adding his stances`);
-            if (fx.refused) did.push(`${fx.refused} stance${fx.refused === 1 ? '' : 's'} it tried to drop kept for you to check`);
+            if (fx.refused) did.push(`${fx.refused} stance${fx.refused === 1 ? '' : 's'} it tried to drop kept`);
             if (fx.lintFixed) did.push(`${fx.lintFixed} line${fx.lintFixed === 1 ? '' : 's'} already on the card rewritten to the rules`);
             if (fx.beforeFixed) did.push(`${fx.beforeFixed} line${fx.beforeFixed === 1 ? '' : 's'} written before the change rewritten or removed`);
             if (fx.beforeHeld) did.push(`${fx.beforeHeld} kept with a log line that shows ${fx.beforeHeld === 1 ? 'it still holds' : 'they still hold'}`);
-            if (did.length) text += ` Fix: ${did.join(', ')}.`;
+            if (did.length) text += ` Fix${fx.rounds === 2 ? ' (two rounds)' : ''}: ${did.join(', ')}.`;
         }
         const rc = result.recheck;
         if (rc.failed) text += ` Checking the fixes failed (${rc.failed}).`;
-        else if (rc.ran) text += rc.problems ? ` Still ${rc.problems} problem${rc.problems === 1 ? '' : 's'} after the fix.` : ' The fixes check out.';
-        const flaggedLeft = items.some(it => (it.op.found || []).length || (it.problems || []).length);
-        if (flaggedLeft) text += ' Changes with a problem come unticked.';
-        const bad = !!(ch.problems || ch.staleFound) && (flaggedLeft || stale.length);
-        return `<div class="${bad ? 'cu-warn' : 'cu-ok'}">${esc(text)}</div>${result.general.map(p => `<div class="cu-warn">${esc(FOUND_TEXT[p.kind] || p.kind)}: ${esc(p.text.slice(0, 300))}</div>`).join('')}`;
+        else if (rc.ran) text += rc.problems ? ` ${rc.problems} problem${rc.problems === 1 ? '' : 's'} left after the last fix.` : ' The fixes check out.';
+        return `<div class="cu-muted">${esc(text)}</div>${result.general.map(p => `<div class="cu-warn">${esc(FOUND_TEXT[p.kind] || p.kind)}: ${esc(p.text.slice(0, 300))}</div>`).join('')}`;
     })();
+    const gateLine = (() => {
+        const g = result.gate;
+        if (!g) return '';
+        const parts = [];
+        if (g.dropped) parts.push(`${g.dropped} change${g.dropped === 1 ? '' : 's'} that still failed dropped (their lines stay as they were; listed under "Dropped after the check")`);
+        if (g.reverted) parts.push(`${g.reverted} change${g.reverted === 1 ? '' : 's'} from the final read put back as before it`);
+        if (g.removed) parts.push(`${g.removed} line${g.removed === 1 ? '' : 's'} already on the card that still failed removed (marked "Removed by the gate")`);
+        if (g.moved) parts.push(`${g.moved} line${g.moved === 1 ? '' : 's'} moved into date order`);
+        if (g.blocked) parts.push(`${g.blocked} stance${g.blocked === 1 ? '' : 's'} blocked until fixed`);
+        return `<div class="${parts.length ? 'cu-warn' : 'cu-ok'}">${parts.length ? `Nothing that fails a check is saved: ${esc(parts.join('; '))}.` : 'Every change passes the checks.'}</div>`;
+    })();
+    const authorLine = job.authorKnown === false ? `<div class="cu-muted">This card's stored original already carries an update stamp, so which lines are the author's isn't known: the whole-card checks fix every line.</div>` : '';
 
     const raws = result.raws.map(([label, text]) => `<details><summary>${esc(label)}</summary><pre class="cu-pre">${esc(text)}</pre></details>`).join('');
     const dropped = result.dropped.length
-        ? `<details><summary>Dropped after the check (${result.dropped.length})</summary>${result.dropped.map(op => `<div class="cu-dropped"><div><b>${esc(opHead(op))}</b> <span class="cu-muted">${esc(op.label || '')}</span></div>${(op.found || []).map(f => `<div class="cu-warn">${esc(FOUND_TEXT[f.kind])}: ${esc(f.text)}</div>`).join('')}<div class="cu-muted">${esc(op.dropped)}</div>${op.result?.length ? `<div class="cu-diff"><div class="cu-add">${esc(op.result.join('\n'))}</div></div>` : ''}</div>`).join('')}</details>`
+        ? `<details><summary>Dropped after the check (${result.dropped.length})</summary>${result.dropped.map(op => `<div class="cu-dropped"><div><b>${esc(opHead(op))}</b> <span class="cu-muted">${esc(op.label || '')}</span></div>${(op.found || []).map(f => `<div class="cu-warn">${esc(FOUND_TEXT[f.kind] || f.kind)}: ${esc(f.text)}</div>`).join('')}<div class="cu-muted">${esc(op.dropped)}</div>${op.result?.length ? `<div class="cu-diff"><div class="cu-add">${esc(op.result.join('\n'))}</div></div>` : ''}</div>`).join('')}</details>`
         : '';
     const notebookList = job.notebook.length ? `<details><summary>Notebook lines read (${job.notebook.length})</summary><pre class="cu-pre">${esc(job.notebook.join('\n'))}</pre></details>` : '';
     const nowList = (parsed.now || []).length ? `<details><summary>What is true now, according to the update (${parsed.now.length})</summary><pre class="cu-pre">${esc(parsed.now.join('\n'))}</pre></details>` : '';
@@ -1321,7 +1529,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const cutsLine = !cu.ran ? ''
         : cu.failed ? `<div class="cu-warn">Choosing cuts for size failed (${esc(cu.failed)}); the card is still over its warning.</div>`
             : `<div class="cu-muted">Over its size: ${cu.cut ? `${cu.cut} line${cu.cut === 1 ? '' : 's'} cut (ticked, marked "Cut for size"), ≈${cu.before.toLocaleString()} → ≈${cu.after.toLocaleString()} tokens` : cu.candidates ? 'nothing among the candidates could go without losing a fact' : 'no line qualifies to be cut (every history beat is referred to, and nothing repeats another section)'}.</div>`;
-    const head = cardHead(card, tookText()) + editedNote(edited) + sweepLine + portraitLine + coherenceLine + cutsLine + checkLine + missingHtml + outdatedHtml;
+    const head = cardHead(card, tookText()) + editedNote(edited) + authorLine + sweepLine + portraitLine + coherenceLine + cutsLine + checkLine + gateLine + missingHtml + outdatedHtml;
     const real = items.filter(it => it.op.kind !== 'canon');
 
     const markDone = async () => {
@@ -1333,24 +1541,32 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         let why = 'No usable changes in the reply.';
         if (parsed.none) why = 'Nothing in the log changes this card.';
         else if (parsed.ops.length) why = 'No changes left after the check.';
-        block.html(`${head}<div class="cu-muted">${why}</div><div class="cu-row cu-buttons"><div class="menu_button cu-mark">Mark these log lines as done</div></div>${tail}`);
+        block.html(`${head}<div class="cu-muted">${why}</div><div class="cu-row cu-buttons"><div class="menu_button cu-mark">Mark these log lines as done</div><div class="menu_button cu-report" title="Saves the card, every change and why, and every model reply to a text file.">Save run report</div></div>${tail}`);
         block.find('.cu-mark').on('click', async () => {
             await markDone();
             block.find('.cu-mark').replaceWith('<div class="cu-ok">Done. Next time only newer lines are used.</div>');
         });
+        block.find('.cu-report').on('click', () => downloadReport(job, result, parsed, items, logInfo));
         return;
     }
 
-    const chosen = () => items.filter(it => it.accept && !it.op.invalid).map(it => it.op);
+    const chosen = () => items.filter(it => it.accept && !it.op.invalid && !it.blocked).map(it => it.op);
+    /** What stops the ticked changes from being saved: a ticked change or a line of the card that fails a check. */
+    const saveGuard = (picked) => {
+        const now = codeCheck(job, picked.filter(o => o.kind !== 'canon'));
+        const bad = items.filter(it => picked.includes(it.op) && (it.op.codeProblems || []).length);
+        return { now, bad, reasons: [...bad.map(it => `${opHead(it.op)}: ${it.op.codeProblems[0]}`), ...now.carried.map(x => `line ${x.line} (${x.label || 'top'}) is already on the card and ${x.problem.charAt(0).toLowerCase()}${x.problem.slice(1)} Tick its fix, or edit it.`)] };
+    };
     const sizeLine = (afterText) => {
         const { tier, limit } = job.tier || cardTier(content, settings().cardLimit);
         const a = approxTokens(content.length);
         const size = sizeWarnings(afterText, { tier, limit, personaNames, share: Number(settings().entryShare) || 0 });
-        return `<div class="cu-muted">Card size: ≈${a.toLocaleString()} → ≈${size.tokens.toLocaleString()} tokens with the ticked changes (${tier} card${limit ? `, warning at ${limit.toLocaleString()}` : ''}).</div>${size.warnings.map(w => `<div class="cu-warn">${esc(w)} Nothing is cut; Tighten can shorten it.</div>`).join('')}`;
+        return `<div class="cu-muted">Card size: ≈${a.toLocaleString()} → ≈${size.tokens.toLocaleString()} tokens with the ticked changes (${tier} card${limit ? `, warning at ${limit.toLocaleString()}` : ''}).</div>${size.warnings.map(w => `<div class="cu-warn">${esc(w)}</div>`).join('')}`;
     };
     const render = () => {
         const picked = chosen();
         const after = applyOps(content, picked);
+        const guard = saveGuard(picked);
         // Lines in one entry or section that say much the same, or a field label twice in one entry.
         const repeats = nearRepeats(cardAfter(content, picked), ignoreNames);
         const repeatWarnings = new Map();
@@ -1367,27 +1583,11 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         // Every stance he stated must be in the Knows list of his entry, in his words.
         const stMissing = missingStances(job.stances || [], after, personaNames);
         const stanceHead = stMissing.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>His stances not on the card yet</b> (where he stands, or a term he set; add them to the Knows list of his entry, in his words):</div>${stMissing.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>` : '';
-        const aftR = cardAfter(content, picked);
-        const order = outOfOrder(aftR, job.dates);
-        // Every code check on the whole card as it will be saved: lines already on it are listed here (a line from
-        // the original card is listed, never rewritten); lines a change wrote get the warning on the change.
-        const lintNow = cardLint(aftR.text, { dates: job.dates });
-        const lintOp = new Map();
-        const lintCarried = [];
-        const contentLines = content.split(/\r?\n/);
-        for (const e of lintNow) {
-            const o = aftR.origin[e.index];
-            if (o && 'op' in o && o.op != null) {
-                if (e.kind === 'repeat' || e.kind === 'order') {
-                    if (!lintOp.has(o.op)) lintOp.set(o.op, []);
-                    lintOp.get(o.op).push(e.problem);
-                }
-            } else if (o && 'orig' in o) {
-                const t = contentLines[o.orig].trim();
-                lintCarried.push(`line ${o.orig + 1} (${lineLabels(content)[o.orig] || 'top'}): ${t.length > 140 ? `${t.slice(0, 140)}…` : t} — ${e.problem}${job.original && job.original.has(t) ? ' (from the original card: listed, not rewritten)' : ''}`);
-            }
-        }
-        const lintHead = lintCarried.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Lines already on the card that break a rule</b> (no ticked change fixes them):</div>${lintCarried.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>` : '';
+        const order = outOfOrder(cardAfter(content, picked), job.dates);
+        const lintHead = [
+            guard.now.carried.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Lines already on the card that break a rule</b> (they block the save until a ticked change fixes them):</div>${guard.now.carried.map(x => `<div class="cu-warn">• line ${x.line} (${esc(x.label || 'top')}): ${esc(x.text.length > 140 ? `${x.text.slice(0, 140)}…` : x.text)} — ${esc(x.problem)}</div>`).join('')}</div>` : '',
+            guard.now.listed.length ? `<div class="cu-conflicts"><div class="cu-muted"><b>Lines from the original card that break a rule</b> (the author's words: listed, never rewritten):</div>${guard.now.listed.map(x => `<div class="cu-muted">• line ${x.line} (${esc(x.label || 'top')}): ${esc(x.text.length > 140 ? `${x.text.slice(0, 140)}…` : x.text)} — ${esc(x.problem)}</div>`).join('')}</div>` : '',
+        ].join('');
         let html = `${head}${stanceHead}${lintHead}<div class="cu-size">${sizeLine(after)}</div>${repeatHead}`;
         let group = null;
         items.forEach((it, i) => {
@@ -1397,17 +1597,22 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
                 html += `<div class="cu-group">${esc(group || (Number.isInteger(op.index) ? 'top of the card' : 'could not be placed'))}</div>`;
             }
             const warnings = [];
+            if (it.blocked) {
+                for (const t of op.blocked && Array.isArray(op.blocked) ? op.blocked : []) warnings.push(t);
+                for (const t of op.codeProblems || []) if (!warnings.includes(t)) warnings.push(t);
+            }
             for (const f of (op.found || []).filter(x => x.text !== op.invalid)) warnings.push(`${it.editedAfterCheck ? '(checked before your edit) ' : ''}${FOUND_TEXT[f.kind] || f.kind}: ${f.text.slice(0, 300)}`);
             if (op.disputed) warnings.push(`The updater disagrees with the check: ${op.disputed.slice(0, 300)}`);
-            warnings.push(...it.baseWarnings);
+            for (const t of it.baseWarnings) if (!warnings.includes(t)) warnings.push(t);
+            if (!it.blocked) for (const t of op.codeProblems || []) if (!warnings.includes(t)) warnings.push(t);
             const much = op.kind === 'canon' ? [] : opRepeats(op, after, ignoreNames);
             for (const r of much) warnings.push(`Much like ${r.where}: "${r.excerpt.slice(0, 160)}${r.excerpt.length > 160 ? '…' : ''}"`);
             for (const t of repeatWarnings.get(op.id) || []) if (!much.length || t.startsWith('"')) warnings.push(t);
-            if (order.has(op.id)) warnings.push(order.get(op.id));
-            for (const t of lintOp.get(op.id) || []) if (!warnings.includes(t) && !(order.has(op.id) && t.startsWith('Out of date order'))) warnings.push(t);
-            if (op.dropRefused) warnings.push(`The fix step tried to drop this stance (${op.dropRefused.slice(0, 200)}). A stance he states is kept: tick it if it's right.`);
+            if (order.has(op.id) && !warnings.some(w => w.startsWith('Out of date order'))) warnings.push(order.get(op.id));
+            if (op.dropRefused) warnings.push(`The fix step tried to drop this stance (${op.dropRefused.slice(0, 200)}). A stance he states is kept.`);
             const notes = [];
-            if (op.fixed && op.firstFound?.length) notes.push(`Fixed after the check (${op.firstFound.map(f => FOUND_TEXT[f.kind] || f.kind).join(', ').toLowerCase()}).`);
+            if (it.blocked) notes.push('Blocked: it fails a check, so it can\'t be saved. Edit it below to fix it.');
+            if (op.fixed && op.firstFound?.length) notes.push(`Fixed after the check${op.fixed === 2 ? ', in the second round' : ''} (${[...new Set(op.firstFound.map(f => FOUND_TEXT[f.kind] || f.kind))].join(', ').toLowerCase()}).`);
             if (op.source === 'stale') notes.push('Added after the check found the line no longer true.');
             if (op.source === 'sweep') notes.push('Found by the pass for lines that are no longer true.');
             if (op.source === 'dates') notes.push('Day label checked against the chat headers.');
@@ -1416,45 +1621,152 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'lint') notes.push('Rewritten because the line, already on the card, broke a rule.');
             if (op.source === 'before') notes.push(`Rewritten or removed: written before ${changeDay}, and something it rested on ended or changed.`);
             if (op.source === 'size') notes.push(op.keptLine ? `Cut for size: the card already says it: "${op.keptLine.slice(0, 160)}"` : 'Cut for size: a history beat nothing on the card or later in the story refers to.');
+            if (op.source === 'gate') notes.push(op.gateKind === 'move' || op.gateKind === 'moved' ? 'Moved by the gate: the same line, word for word, in date order. Can\'t be unticked.' : `Removed by the gate: ${op.reason || 'it still fails a check.'} Can't be unticked; to keep the line, rewrite it below so it passes.`);
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
-            if (op.source === 'history') notes.push('Offered because the entry for the player character is over its size.');
             if (op.indentFit) notes.push('Indented like the first item of its list.');
+            if (op.numberFit) notes.push('Kept the line\'s number.');
             if (op.coherence) notes.push(`Tidied in the final read of the card${op.coherence.reason ? `: ${op.coherence.reason}` : '.'}`);
-            html += `<div class="cu-item${op.invalid ? ' cu-invalid' : ''}">
-                <label class="checkbox_label"><input type="checkbox" data-accept="${i}"${it.accept ? ' checked' : ''}${op.invalid ? ' disabled' : ''}><b>${esc(opHead(op))}</b></label>
+            if (op.coherenceReverted) notes.push(`The final read's version failed a check, so this is the version from before it (${op.coherenceReverted}).`);
+            const lockedNote = it.locked ? ' disabled' : '';
+            const canEdit = !op.invalid && (op.type !== 'remove' || (op.source === 'gate' && op.gateKind !== 'move'));
+            const editText = op.type === 'remove' ? String(op.oldLine ?? '') : op.result.join('\n');
+            html += `<div class="cu-item${op.invalid ? ' cu-invalid' : ''}${it.blocked ? ' cu-blocked' : ''}">
+                <label class="checkbox_label"><input type="checkbox" data-accept="${i}"${it.accept && !it.blocked ? ' checked' : ''}${op.invalid || it.blocked ? ' disabled' : ''}${lockedNote}><b>${it.blocked ? 'Blocked: ' : ''}${esc(opHead(op))}</b></label>
                 ${op.sourceText ? `<div class="cu-muted cu-source"><b>Source:</b> ${esc(op.sourceText)}</div>` : ''}
-                ${op.reason ? `<div class="cu-muted">${esc(op.reason)}</div>` : ''}
+                ${op.reason && op.source !== 'gate' ? `<div class="cu-muted">${esc(op.reason)}</div>` : ''}
                 ${notes.map(n => `<div class="cu-muted">${esc(n)}</div>`).join('')}
                 ${warnings.map(w => `<div class="cu-warn">${esc(w)}</div>`).join('')}
                 <div class="cu-diff">${op.invalid && !op.result?.length && op.type !== 'remove' ? `<div class="cu-add">${esc(op.text || '')}</div>` : opDiffHtml(op)}</div>
-                ${op.type !== 'remove' && !op.invalid ? `<details><summary>Edit before saving</summary><textarea class="text_pole cu-edit" data-edit="${i}" rows="${Math.min(10, 2 + Math.ceil(op.result.join('\n').length / 90))}">${esc(op.result.join('\n'))}</textarea></details>` : ''}
+                ${canEdit ? `<details><summary>${op.type === 'remove' ? 'Keep it, rewritten' : 'Edit before saving'}</summary><textarea class="text_pole cu-edit" data-edit="${i}" rows="${Math.min(10, 2 + Math.ceil(editText.length / 90))}">${esc(editText)}</textarea>${it.editNote ? `<div class="cu-warn">${esc(it.editNote)}</div>` : ''}</details>` : ''}
             </div>`;
         });
-        html += `<div class="cu-row cu-buttons"><div class="menu_button cu-save">Save ticked changes</div><div class="menu_button cu-mark" title="Saves nothing; next time the update starts after these log lines.">Mark log lines as done without saving</div></div>${tail}`;
+        const saveHtml = guard.reasons.length
+            ? `<div class="menu_button cu-save disabled" title="Something ticked fails a check.">Save blocked</div>`
+            : '<div class="menu_button cu-save">Save ticked changes</div>';
+        const guardHtml = guard.reasons.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Nothing that fails a check is saved:</b></div>${guard.reasons.map(r => `<div class="cu-warn">• ${esc(r)}</div>`).join('')}</div>` : '';
+        html += `${guardHtml}<div class="cu-row cu-buttons">${saveHtml}<div class="menu_button cu-mark" title="Saves nothing; next time the update starts after these log lines.">Mark log lines as done without saving</div><div class="menu_button cu-report" title="Saves the card as it will be, every change and why, and every model reply to a text file.">Save run report</div></div>${tail}`;
         block.html(html);
         block.find('[data-accept]').on('change', function () {
-            items[Number(this.dataset.accept)].accept = this.checked;
+            const it = items[Number(this.dataset.accept)];
+            if (it.locked || it.blocked) {
+                this.checked = !!it.accept && !it.blocked;
+                return;
+            }
+            it.accept = this.checked;
             render();
         });
         block.find('[data-edit]').on('change', function () {
             const it = items[Number(this.dataset.edit)];
             const value = this.value.replace(/\s+$/, '');
             if (!value.trim()) return;
-            it.op.result = value.split('\n');
-            if (it.op.found?.length) it.editedAfterCheck = true;
-            const w = opWarnings({ ...it.op, find: null }, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
-            it.baseWarnings = w.warnings;
-            it.problems = w.problems;
+            const op = it.op;
+            const prev = { type: op.type, result: op.result.slice(), text: op.text, find: op.find };
+            if (op.type === 'remove') {
+                if (value === String(op.oldLine ?? '').replace(/\s+$/, '')) return;
+                op.type = 'edit';
+                op.find = null;
+            }
+            op.result = value.split('\n');
+            op.text = value;
+            op.find = null;
+            if (op.found?.length) it.editedAfterCheck = true;
+            op.userEdited = true;
+            // His edit replaces what the check read; the code checks run again on it.
+            const wasGate = op.source === 'gate';
+            if (wasGate) op.source = 'edited';
+            delete op.blocked;
+            op.found = [];
+            codeCheck(job, [...chosen().filter(o => o !== op), op]);
+            const problems = op.codeProblems || [];
+            if (problems.length) {
+                if (wasGate) {
+                    Object.assign(op, prev);
+                    op.source = 'gate';
+                    it.editNote = `Your version still fails: ${problems[0]} The line stays removed.`;
+                } else {
+                    it.blocked = true;
+                    it.accept = false;
+                    it.editNote = `Still fails: ${problems[0]}`;
+                }
+            } else {
+                it.blocked = false;
+                it.accept = true;
+                it.editNote = '';
+            }
+            it.baseWarnings = opWarnings({ ...op, find: null }, { personaNames, dates: job.dates, original: job.original, src: job.src, retold }).warnings;
             render();
         });
-        block.find('.cu-save').on('click', () => saveOps(card, content, items, job.storyDate, block, logInfo));
+        block.find('.cu-save').on('click', () => {
+            if (saveGuard(chosen()).reasons.length) return toastr.warning('Something ticked fails a check; it is listed above the buttons.', 'Card Updater');
+            saveOps(card, content, items.filter(it => !it.blocked), job.storyDate, block, logInfo);
+        });
         block.find('.cu-mark').on('click', async () => {
             await markDone();
             block.find('.cu-mark').replaceWith('<div class="cu-ok">Log lines marked as done. Nothing was saved.</div>');
         });
+        block.find('.cu-report').on('click', () => downloadReport(job, result, parsed, items, logInfo));
     };
     render();
+}
+
+/**
+ * The run report (0.13.0): the card as it will be saved with the ticked changes, every change with whether it is
+ * ticked, blocked or dropped and why, the log lines the run used, and every model reply, in one text file.
+ */
+function downloadReport(job, result, parsed, items, logInfo) {
+    const picked = items.filter(it => it.accept && !it.op.invalid && !it.blocked).map(it => it.op);
+    const after = applyOps(job.content, picked);
+    const status = it => (it.op.invalid ? `NOT PLACED (${it.op.invalid})` : it.blocked ? 'BLOCKED' : it.locked ? 'TICKED (gate, locked)' : it.accept ? 'TICKED' : 'UNTICKED');
+    const opText = (op) => {
+        const out = [`${opHead(op)}${op.label ? ` · ${op.label}` : ''} · from: ${op.source || 'update'}`];
+        if (op.type !== 'add' && op.oldLine !== undefined) out.push(`OLD: ${String(op.oldLine).trim()}`);
+        if (op.type !== 'remove') out.push(`NEW: ${(op.result || []).join('\n     ')}`);
+        if (op.sourceText) out.push(`SOURCE: ${op.sourceText.replace(/\n/g, '\n        ')}`);
+        if (op.reason) out.push(`REASON: ${op.reason}`);
+        for (const t of op.codeProblems || []) out.push(`PROBLEM: ${t}`);
+        for (const f of op.found || []) out.push(`CHECK: ${FOUND_TEXT[f.kind] || f.kind}: ${f.text}`);
+        if (op.dropped) out.push(`DROPPED: ${op.dropped}`);
+        if (Array.isArray(op.blocked)) for (const t of op.blocked) out.push(`BLOCKED AT THE GATE: ${t}`);
+        return out.join('\n');
+    };
+    const parts = [
+        `CARD UPDATER ${VERSION} RUN REPORT`,
+        `Card: ${job.card.title} · story date: ${job.storyDate} · made ${new Date().toISOString()}`,
+        `Original known: ${job.authorKnown === false ? 'no (every line counts as carried over)' : 'yes'}`,
+        `Gate: ${JSON.stringify(result.gate || {})}`,
+        `Fix: ${JSON.stringify(result.fix || {})} · rounds: ${JSON.stringify(result.rounds || [])}`,
+        `Cuts: ${JSON.stringify(result.cuts || {})}`,
+        '',
+        '===== CARD AS IT WILL BE SAVED (ticked changes) =====',
+        after,
+        '',
+        '===== CHANGES =====',
+        ...items.map(it => `[${status(it)}] ${opText(it.op)}`),
+        '',
+        `===== DROPPED (${result.dropped.length}) =====`,
+        ...result.dropped.map(op => opText(op)),
+        '',
+        '===== LOG LINES USED =====',
+        ...(logInfo?.newLines || job.log || []),
+        '',
+        '===== WHAT IS TRUE NOW (update) =====',
+        ...(parsed.now || []),
+        '',
+        ...result.raws.flatMap(([label, text]) => [`===== MODEL REPLY: ${label} =====`, text, '']),
+        '===== CARD BEFORE =====',
+        job.content,
+    ];
+    const blob = new Blob([parts.join('\n')], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `CardUpdater_${String(job.card.title).replace(/[^\p{L}\p{N}]+/gu, '_')}_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+        URL.revokeObjectURL(a.href);
+        a.remove();
+    }, 1000);
 }
 
 async function saveOps(card, content, items, storyDate, block, logInfo) {
