@@ -1341,7 +1341,8 @@ export function sweepSystemPrompt(userName, { portrait = false } = {}) {
 You get only the lines to test, each with its number and the section or entry it sits in, what ended or changed (WHAT IS TRUE NOW), and the numbered log. Code picked these lines because they name what ended; another step has already written the new events.
 
 Answer each line once, in order, with one block:
-- It still holds: <holds line="N">L12</holds>, naming the log line that shows it still holds.
+- What ended doesn't touch what the line says (it names the same person or place, but about something else): <holds line="N">untouched</holds>. Code leaves it as it is. Don't look for a log line to back it.
+- It still holds and the log shows it: <holds line="N">L12</holds>, naming that log line.
 - A clause of it is no longer true: a change that cuts that clause or puts it in the past tense, and keeps every other word of the line. Never restate the event that ended it (the move, the break-up); the event lives only in its Shared history line.
 - The whole line rested on what ended (a secret kept because of it, a wish to get away from it, a fear of losing it, a habit tied to it): remove it.
 - You are unsure: <holds line="N">unsure</holds>. Code leaves the line as it is and lists it for the player. Don't argue it.
@@ -1375,7 +1376,10 @@ const THING_STOP = new Set(['same', 'other', 'first', 'last', 'next', 'night', '
 export function linesToTest(content, { now = [], ops = [], skip = null } = {}) {
     const lines = String(content ?? '').split(/\r?\n/);
     const live = (ops || []).filter(o => !o.invalid);
-    const changed = [...(now || []), ...live.filter(o => o.type !== 'remove').flatMap(o => o.result || [])].filter(t => CHANGE_WORD_RE.test(t));
+    // (0.15.6) What ended comes from WHAT IS TRUE NOW when there is one: names and things in other new lines (a Hides
+    // line that names someone, a Knows item) are not what ended, and pulled in lines nothing ended for.
+    const fromNow = (now || []).filter(t => CHANGE_WORD_RE.test(t));
+    const changed = fromNow.length ? fromNow : live.filter(o => o.type !== 'remove').flatMap(o => o.result || []).filter(t => CHANGE_WORD_RE.test(t));
     if (!changed.length) return [];
     const ranges = sectionRanges(content);
     const kindAt = new Array(lines.length).fill('');

@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.5'; // keep in step with manifest.json
+const VERSION = '0.15.6'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -908,8 +908,10 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             // (0.15.0) Holds name log lines by number; "unsure" leaves the line as it is, listed for the player.
             const holds = parseHolds(sweepReply);
             job.unsure = new Set();
+            job.untouched = new Set();
             for (const [n, q] of holds) {
                 if (/^\s*unsure\s*$/i.test(q)) job.unsure.add(n - 1);
+                else if (/^\s*untouched\s*$/i.test(q)) job.untouched.add(n - 1);
                 else holds.set(n, expandSource(q, job.log));
             }
             sweep = { ran: true, changes: found.ops.length, toTest, holds };
@@ -1298,7 +1300,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const touched0 = touchedIn(firstOps);
     const holdNames = [...(job.card.names || []), ...personaNames];
     out.unsureLeft = (job.toTest || []).filter(x => job.unsure && job.unsure.has(x.index) && !touched0.has(x.index));
-    out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.unsure && job.unsure.has(x.index)) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), [...job.log, ...(job.logAll || [])], job.changeDay, x.text, holdNames)));
+    out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.unsure && job.unsure.has(x.index)) && !(job.untouched && job.untouched.has(x.index)) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), [...job.log, ...(job.logAll || [])], job.changeDay, x.text, holdNames)));
     // (0.14.0) A change to a line that rests on what ended: the check reads every clause of it against what is true now.
     const restIdx = new Set((job.toTest || []).map(x => x.index));
     for (const op of firstOps) if (!op.invalid && op.type !== 'add' && restIdx.has(op.index)) op.restsOnEnded = true;
