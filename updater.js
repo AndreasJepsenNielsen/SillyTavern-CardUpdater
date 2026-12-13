@@ -1345,7 +1345,7 @@ Answer each line once, in order, with one block:
 - It still holds and the log shows it: <holds line="N">L12</holds>, naming that log line.
 - A clause of it is no longer true: a change that cuts that clause or puts it in the past tense, and keeps every other word of the line. Never restate the event that ended it (the move, the break-up); the event lives only in its Shared history line.
 - The whole line rested on what ended (a secret kept because of it, a wish to get away from it, a fear of losing it, a habit tied to it): remove it.
-- You are unsure: <holds line="N">unsure</holds>. Code leaves the line as it is and lists it for the player. Don't argue it.
+- You are unsure: <holds line="N">unsure</holds>. Code leaves the line as it is and lists it for the player. Don't argue it: the moment you go back on a line, write unsure and go on.
 
 To change part of a line, quote the exact words in <find> and give what replaces them in <new>; an empty <new> cuts them. In <source>, name the log line by its L-number; code checks its quote, so you don't.
 ${CHANGE_FORMAT}

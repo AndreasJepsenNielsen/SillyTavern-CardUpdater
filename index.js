@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.9'; // keep in step with manifest.json
+const VERSION = '0.15.10'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -881,11 +881,15 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     // When something ended or changed, the lines that name it are answered one by one; with none, no request.
     const toTest = s.sweepDrafts ? linesToTest(content, { now: parsed.now, ops: ops.filter(o => !o.invalid), skip: portraitOn ? targetIdx : null }) : [];
     const doSweep = toTest.length > 0;
-    const sweepAsk = doSweep ? settle(sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
+    // (0.15.10) In parts of at most eight lines, side by side: one request per part stays short.
+    const SWEEP_PART = 8;
+    const sweepParts = [];
+    for (let k = 0; k < toTest.length; k += SWEEP_PART) sweepParts.push(toTest.slice(k, k + SWEEP_PART));
+    const sweepAsk = doSweep ? settle(Promise.all(sweepParts.map((part, k) => sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
         card: job.numbered, title: card.title, sections: job.sections, now: parsed.now, log: job.log,
         trackers: job.trackers, storyDate: job.storyDate, ops: ops.filter(o => !o.invalid),
-        tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest,
-    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', calls, onProgress: progress('looking for lines that are no longer true') })) : null;
+        tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest: part,
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', stepLabel: sweepParts.length > 1 ? `sweep (part ${k + 1} of ${sweepParts.length})` : 'sweep', calls, onProgress: progress('looking for lines that are no longer true') }))).then(rs => rs.join('\n'))) : null;
     const scenes = portraitOn ? sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS }) : null;
     const portraitAsk = portraitOn ? settle(sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
         card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
