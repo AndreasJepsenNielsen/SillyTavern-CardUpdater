@@ -471,7 +471,7 @@ export function thinkingLeash(step) {
     const d = DECIDES[step];
     if (!d) return '';
     return `\n\nHOW LONG TO THINK
-This step decides only ${d[0]}. One pass: take each item once, decide it in a short note, and go on; you are done when ${d[1]}. Write the blocks in your reply, never in your thinking: think in short notes, not drafts. Don't plan first and write after, don't go back over an item you have decided, and don't count or trim. When you are unsure, leave it as it is and go on. Code checks after you (quotes against the chat, message numbers, dates, counts, the order of lines), so don't. Think a few thousand tokens, not tens of thousands.`;
+This step decides only ${d[0]}. One pass: take each item once, decide it in a short note, and go on; you are done when ${d[1]}. Write the blocks in your reply, never in your thinking: think in short notes, not drafts. Don't plan first and write after, don't go back over an item you have decided, and don't count or trim. When you are unsure, leave it as it is and go on. Code checks after you (quotes against the chat, message numbers, dates, counts, the order of lines), so don't. Think a few thousand tokens, not tens of thousands. Write your reply, reasons included, in English.`;
 }
 
 /** The most tokens a step may use, thinking included (0.14.0). */
@@ -501,10 +501,11 @@ The date only, without the clock time.
 Plain words, events not interpretation. Keep each line short. For a text, a note or a screen, say who read it; being in the room is not reading it.
 - End every line with the message it comes from, as the story part numbers it, and a few words from that message that show what the line says, copied letter for letter in quotes: (#412: "she sets the key on the counter"). From two messages: (#412: "…", #415: "…"). The card only takes a line whose quoted words are in the message it names; code checks every one. A line taken from a summary, which has no numbers, ends "(summary)", and can't go on the card.
 - Words someone said go in quotes exactly as the message has them, never reworded inside the quotes. What ${u} said is logged as his words, in quotes, not as what they mean. An order or a remark about the conversation ("leave her out of this") is not a fact about the person it names.
-- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them. An order for that moment (come over, explain it to me) is not a stance: log it as a plain line.
+- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them. This holds in the middle of a fight too: a warning (you might still lose me), a condition, a refusal to answer until something, a feeling he says he will keep having. One sentence of his per Stance line, the whole sentence in quotes: two such sentences are two Stance lines. An order for that moment (come over, explain it to me) is not a stance: log it as a plain line.
 - Log what was said and done. A guess or a suspicion is logged as the character's own ("she wonders what he saw"), never as what happened; a joke is logged as a joke, with who said it.
 - A plan or an arrangement for later is logged as a plan ("set dinner for Tuesday 3 June"), never as if it happened. Only a later scene that shows it happen gets its own line.
-- Several messages sent in one go are one text: one line per occasion, not per bubble.
+- Several messages sent in one go are one text: one line per occasion, not per bubble. A phone screen often shows earlier texts again above the new one: log only the texts sent in this scene, on the day they were sent.
+- When a relationship or an arrangement ends, the "Lasting" line says so in plain words ("ended the arrangement with Ellis"), using what the character said about it ("two years, ended", "I'm done", "it's over"), not only the steps that led there.
 - When someone says something that changes how two people stand with each other, give their words, and give the other person's answer with it.
 - Name who did or said what exactly as the story says. If the story doesn't make clear who did something, write "unclear who" rather than guessing a name.
 - Keep who did what to whom exactly as the story has it, and name the act as the story describes it. Never turn one act into another (touching into sex, a kiss into more), and never merge two people's acts into one.
@@ -735,7 +736,7 @@ const CHECKS = `NAMES AND CONTRADICTIONS
 
 const KEEP_IT_SHORT = `KEEP IT SHORT AND PLAIN
 The roleplay model reads the whole card on every turn, so every line costs on every reply, and it copies the way the card is written.
-- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line holds one beat: the one that changed where the two stand, with the words that changed it, quoted, in one sentence, even where older lines on the card hold more. Every other beat is left out, however big; a stance from the scene is in Knows. Pick the beat, then write the line once. Don't count or trim lines: one scene, one line.
+- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line holds one beat: the one that changed where the two stand, with the words that changed it, quoted, in one sentence, even where older lines on the card hold more. Every other beat is left out, however big; a stance from the scene is in Knows. A reason or answer that was taken back, or that the other person rejected in the scene, is not the beat; keep the one that stood at the end. Pick the beat, then write the line once. Don't count or trim lines: one scene, one line.
 - The date is enough. Leave out clock times unless the time itself matters (a deadline, a near miss).
 - Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no phrase that only makes sense if you remember the scene.
 - Write like the rest of the card: flat facts. No literary turns, no lines that land, no summing up, no clothes, rooms, weather or other colour.
@@ -1343,9 +1344,9 @@ export function sweepSystemPrompt(userName, { portrait = false } = {}) {
 You get only the lines to test, each with its number and the section or entry it sits in, what ended or changed (WHAT IS TRUE NOW), and the numbered log. Code picked these lines because they name what ended; another step has already written the new events.
 
 Answer each line once, in order, with one block:
-- What ended doesn't touch what the line says (it names the same person or place, but about something else): <holds line="N">untouched</holds>. Code leaves it as it is. Don't look for a log line to back it.
+- What ended doesn't touch what the line says (it names the same person or place, but about something else): <holds line="N">untouched</holds>. Code leaves it as it is. Don't look for a log line to back it. A line that says in the present tense how things are with what ended (how she talks to him, what she does when he comes, what she is to him) is touched: put it in the past tense.
 - It still holds and the log shows it: <holds line="N">L12</holds>, naming that log line.
-- A clause of it is no longer true: a change that cuts that clause or puts it in the past tense, and keeps every other word of the line. Never restate the event that ended it (the move, the break-up); the event lives only in its Shared history line.
+- A clause of it is no longer true: a change that cuts that clause or puts it in the past tense, and keeps every other word of the line. Your <new> holds only the old line's words: no date, no "telling him", no "since", nothing about how it ended. Code rejects a change that adds words, and the line then stays as it was. The event lives only in its Shared history line.
 - The whole line rested on what ended (a secret kept because of it, a wish to get away from it, a fear of losing it, a habit tied to it): remove it.
 - You are unsure: <holds line="N">unsure</holds>. Code leaves the line as it is and lists it for the player. Don't argue it: the moment you go back on a line, write unsure and go on.
 
@@ -1676,7 +1677,7 @@ FIND
 - A sentence that doesn't read: two phrases run together so it no longer says anything ("she admitted the honest word for it is true"). Rewrite it from the card's other lines, or cut it. A part about one person that their relationship entry already says can go, leaving a short pointer only where the section needs it.
 - A clash: two lines that can't both be true (one says she speaks only when he asks, another that she talks all the time; one says she hides the money from him, another that he knows). The [changed] and [new] lines hold the newest facts: change the older line to agree, or cut the part of it that no longer holds.
 - Leftovers: a line that still describes the character with someone as they were before, after that person's entry says it changed; words left over from an older version (a trailing name, half a sentence, a clause that no longer fits the line).
-- The same fact told the same way on two lines: keep it in its home (anything about one person in that person's entry) and cut it elsewhere.
+- The same fact told the same way on two lines: keep it in its home (anything about one person in that person's entry) and cut it elsewhere. Words ${u} said about where he stands live in the Knows list of his entry: when Shared history repeats them, cut them from Shared history, never the Knows item.
 - Shorthand only someone who saw the scene would understand ("the kitchen, the fraud chair and the drawer"): write out what it refers to, if a nearby line of the card says it; otherwise leave it.
 - Items of one list indented differently from each other: make them match the first item.
 
@@ -1734,6 +1735,8 @@ export function applyCoherence(content, ops, origin, found, ranges, { dates = nu
         if (!edits.has(op.id)) edits.set(op.id, { result: op.result.slice(), reasons: [] });
         const e = edits.get(op.id);
         const cur = op.result[o.k];
+        // (0.15.15) A Knows item that holds his words (quoted, tagged "him") is never cut by the final read.
+        if (f.type === 'remove' && /["“][^"”]{6,}["”][^()]*\((?:him|he)\b/i.test(cur || '')) continue;
         if (f.type === 'remove') e.result[o.k] = null;
         else if (f.type === 'edit' && f.find !== null && f.find !== undefined) {
             const at = findLoose(cur, f.find);

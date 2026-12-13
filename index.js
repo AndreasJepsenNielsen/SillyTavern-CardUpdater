@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.14'; // keep in step with manifest.json
+const VERSION = '0.15.15'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -366,7 +366,14 @@ async function sendWithRetry(s, system0, user, opts) {
     try {
         return await once(system, base, '');
     } catch (err) {
-        if (opts.signal?.aborted || !(err instanceof ModelError) || !err.retryable) throw err;
+        if (opts.signal?.aborted) throw err;
+        // (0.15.15) A dropped connection is tried once more.
+        if (!(err instanceof ModelError)) {
+            if (!/network|fetch|socket|terminated|ECONN|timed? ?out/i.test(String(err?.message || err))) throw err;
+            console.warn(LOG, 'retrying after a dropped connection:', err?.message);
+            return await once(system, base, 'again');
+        }
+        if (!err.retryable) throw err;
         // (0.15.0) Test mode: the first step that hits the cap stops the whole run, with what it was thinking.
         if (s.testMode && (err.kind === 'length' || err.kind === 'loop')) {
             const rec = (opts.calls || []).slice(-1)[0];
@@ -899,20 +906,20 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     const SWEEP_PART = 8;
     const sweepParts = [];
     for (let k = 0; k < toTest.length; k += SWEEP_PART) sweepParts.push(toTest.slice(k, k + SWEEP_PART));
-    const sweepAsk = doSweep ? settle(Promise.all(sweepParts.map((part, k) => sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
+    const sweepAsk = doSweep ? settle(allParts(sweepParts.map((part, k) => sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
         card: job.numbered, title: card.title, sections: job.sections, now: parsed.now, log: job.log,
         trackers: job.trackers, storyDate: job.storyDate, ops: ops.filter(o => !o.invalid),
         tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest: part,
-    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', stepLabel: sweepParts.length > 1 ? `sweep (part ${k + 1} of ${sweepParts.length})` : 'sweep', calls, onProgress: progress('looking for lines that are no longer true') }))).then(rs => rs.join('\n'))) : null;
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', stepLabel: sweepParts.length > 1 ? `sweep (part ${k + 1} of ${sweepParts.length})` : 'sweep', calls, onProgress: progress('looking for lines that are no longer true') })), signal)) : null;
     const scenes = portraitOn ? sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS }) : null;
     // (0.15.13) One request per line, side by side: each writes one field to its own job.
     const portraitOne = portraitOn ? [...targets.fields.map(f => ({ fields: [f], general: [] })), ...targets.general.map(g => ({ fields: [], general: [g] }))] : [];
     const allLines = portraitOne.map(t => [...t.fields, ...t.general][0].index + 1);
-    const portraitAsk = portraitOn ? settle(Promise.all(portraitOne.map((t, k) => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+    const portraitAsk = portraitOn ? settle(allParts(portraitOne.map((t, k) => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
         card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, ...t }, scenes: scenes.text, cut: scenes.cut, log: job.log,
         ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
         others: portraitOne.length > 1 ? allLines.filter(n => n !== allLines[k]) : [],
-    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: portraitOne.length > 1 ? `portrait (line ${allLines[k]})` : 'portrait', calls, onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`) }))).then(rs => rs.join('\n'))) : null;
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: portraitOne.length > 1 ? `portrait (line ${allLines[k]})` : 'portrait', calls, onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`) })), signal)) : null;
     if (doSweep || portraitOn) status.text(`${card.title} (${counter}): looking for lines no longer true${portraitOn ? ` and rewriting how ${card.title} is with ${c.name1 || 'the player'}` : ''}…`);
 
     // Step 2b: every line of the card against what is true now; a change for each line that no longer is.
@@ -971,12 +978,12 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
                 try {
                     // (0.15.14) One request per flagged line, side by side, like the first pass.
                     const keptLines = placedP.filter(o => !o.invalid && !flaggedP.some(x => x.o === o)).map(o => o.line);
-                    again = (await Promise.all(flaggedP.map(x => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+                    again = await allParts(flaggedP.map(x => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
                     card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, fields: targets.fields.filter(f => f.index === x.o.line - 1), general: targets.general.filter(g => g.index === x.o.line - 1) }, scenes: scenes.text, cut: scenes.cut, log: job.log,
                     ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
                     problems: [{ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems }],
                     kept: [...keptLines, ...flaggedP.filter(y => y !== x).map(y => y.o.line)].sort((a, b) => a - b),
-                }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: flaggedP.length > 1 ? `portrait fix (line ${x.o.line})` : 'portrait fix', calls, onProgress: progress('fixing the rewritten lines') })))).join('\n');
+                }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: flaggedP.length > 1 ? `portrait fix (line ${x.o.line})` : 'portrait fix', calls, onProgress: progress('fixing the rewritten lines') })), signal);
                 } catch (err) {
                     if (signal?.aborted) throw err;
                     console.warn(LOG, 'fixing the rewritten lines failed; keeping the first rewrite', err);
@@ -1272,6 +1279,19 @@ function gate(job, ops, { before = [], stale = [], why = 'two fix rounds' } = {}
  * The gate once more over the card as it will be saved (0.13.0), after the final read and the cuts: a change the
  * final read revised that now fails goes back to how it was before; whatever still fails is dropped or removed.
  */
+/**
+ * (0.15.15) Requests side by side: the replies that came back, joined; one that failed doesn't lose the others.
+ * Throws only when every one failed (or the run was stopped).
+ */
+async function allParts(promises, signal) {
+    const got = await Promise.allSettled(promises);
+    if (signal?.aborted) throw got.find(g => g.status === 'rejected')?.reason || new Error('Cancelled.');
+    const ok = got.filter(g => g.status === 'fulfilled').map(g => g.value);
+    if (!ok.length && got.length) throw got[0].reason;
+    for (const g of got) if (g.status === 'rejected') console.warn(LOG, 'one part failed; keeping the others', g.reason);
+    return ok.join('\n');
+}
+
 /** (0.15.10) A list in parts of at most n, for requests that go out side by side. */
 function inParts(list, n) {
     const out = [];
@@ -1347,9 +1367,9 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             const related = new Map(live.map(o => [o.id, relatedLines(job.content, o.index)]));
             // (0.15.10) In parts of at most eight changes, side by side; the first part also checks the notebook.
             const checkParts = live.length > CHECK_PART ? inParts(live, CHECK_PART) : [null];
-            const reply = (await Promise.all(checkParts.map((part, k) => sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false, notebook: k === 0 && job.notebook.length > 0 }), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: k === 0 ? job.notebook : [], related, only: part }), {
+            const reply = await allParts(checkParts.map((part, k) => sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false, notebook: k === 0 && job.notebook.length > 0 }), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: k === 0 ? job.notebook : [], related, only: part }), {
                 signal, reasoning: s.checkThinking, step: 'check', stepLabel: checkParts.length > 1 ? `check (part ${k + 1} of ${checkParts.length})` : 'check', calls: job.calls, onProgress: progress('checking the changes'),
-            })))).join('\n');
+            })), signal);
             out.raws.push(['Check reply', reply]);
             checked = parseOpsCheck(reply);
             out.check = checked ? { ran: true, problems: checked.problems.length, staleFound: checked.stale.length } : { ran: true, failed: 'The check reply could not be read.' };
@@ -1422,14 +1442,14 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             if (lintLeft.length || bLeft.length) fixParts.push({ lint: lintLeft, before: bLeft });
             if (!fixParts.length) fixParts.push({ problems: allProblems });
             const base = round === 1 ? 'fix' : 'fix, round 2';
-            fixReply = (await Promise.all(fixParts.map((p, k) => sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
+            fixReply = await allParts(fixParts.map((p, k) => sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
                 card: job.numbered, title, sections: job.sections, log: job.log, trackers: job.trackers, storyDate: job.storyDate,
                 ops: liveNow.slice().sort((a, b) => a.id - b.id),
                 problems: p.problems || [],
                 stale: p.stale || [], missing: p.missing || [], notebook: job.notebook, stances: p.stances || [],
                 lint: p.lint || [], before: p.before || [], changeDay: Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : '',
                 tokens: job.tokens, limit: job.limit, days: job.days, round,
-            }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fix', stepLabel: fixParts.length > 1 ? `${base} (part ${k + 1} of ${fixParts.length})` : base, calls: job.calls, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') })))).join('\n');
+            }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fix', stepLabel: fixParts.length > 1 ? `${base} (part ${k + 1} of ${fixParts.length})` : base, calls: job.calls, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') })), signal);
             out.raws.push([round === 1 ? 'Fix reply' : 'Fix reply, second round', fixReply]);
         } catch (err) {
             if (signal?.aborted) throw err;
@@ -1550,10 +1570,10 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         say(round === 1 ? 'checking the fixes' : 'checking the last fixes');
         try {
             const recheckParts = inParts(recheck, CHECK_PART);
-            const reply = (await Promise.all(recheckParts.map((part, k) => sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false }), opsCheckUserPrompt({
+            const reply = await allParts(recheckParts.map((part, k) => sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false }), opsCheckUserPrompt({
                 card: job.numbered, title, ops: ops.filter(o => !o.invalid), log: job.log, trackers: job.trackers, notebook: job.notebook, only: part,
                 related: new Map(part.map(o => [o.id, relatedLines(job.content, o.index)])),
-            }), { signal, reasoning: s.checkThinking, step: 'check', stepLabel: `${round === 1 ? 'check of the fixes' : 'check of round 2'}${recheckParts.length > 1 ? ` (part ${k + 1} of ${recheckParts.length})` : ''}`, calls: job.calls, onProgress: progress('checking the fixes') })))).join('\n');
+            }), { signal, reasoning: s.checkThinking, step: 'check', stepLabel: `${round === 1 ? 'check of the fixes' : 'check of round 2'}${recheckParts.length > 1 ? ` (part ${k + 1} of ${recheckParts.length})` : ''}`, calls: job.calls, onProgress: progress('checking the fixes') })), signal);
             out.raws.push([round === 1 ? 'Check reply for the fixes' : 'Check reply for the second fixes', reply]);
             const again = parseOpsCheck(reply);
             if (!again) {
