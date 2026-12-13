@@ -17,13 +17,13 @@ import {
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
     cardLint, relatedLines, sizeCandidates, cutSystemPrompt, cutUserPrompt, parseCuts, verifyCuts, changeDayOf, holdsVerified,
-    describeOp, thinkingLeash, STEP_TOKENS, cutFlagged,
+    describeOp, thinkingLeash, STEP_TOKENS, cutFlagged, expandSource, numberSome,
 } from './updater.js';
 import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.14.0'; // keep in step with manifest.json
+const VERSION = '0.15.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -56,6 +56,7 @@ const DEFAULTS = Object.freeze({
     cardTemplate: '', // template for new cards; empty = the built-in v12
     cardsAtOnce: 3, // cards drafted side by side (0.14.0)
     fastestProvider: true, // OpenRouter: provider.sort "throughput" (0.14.0)
+    testMode: false, // every step capped at 8,000 tokens; the first cap hit stops the run (0.15.0)
 });
 
 function ctx() {
@@ -336,6 +337,7 @@ function planText(card, plan, relog = false) {
 
 /** Sends once, and once more if the model got stuck or ran out of tokens. */
 const LOWER = { high: 'medium', medium: 'low', low: 'low' };
+const TEST_TOKENS = 8000; // test mode: every step's cap, thinking included (0.15.0)
 
 /**
  * Sends once, and once more if the model got stuck or ran out of tokens (0.14.0): a step's thinking is leashed and
@@ -346,9 +348,9 @@ const LOWER = { high: 'medium', medium: 'low', low: 'low' };
 async function sendWithRetry(s, system0, user, opts) {
     const step = opts.step || '';
     const system = `${system0}${thinkingLeash(step)}`;
-    const cap = STEP_TOKENS[step];
+    const cap = s.testMode ? TEST_TOKENS : STEP_TOKENS[step];
     const base = { ...opts };
-    if (cap && !base.maxTokens) base.maxTokens = Math.min(Number(s.maxTokens) || cap, cap);
+    if (cap && (!base.maxTokens || s.testMode)) base.maxTokens = Math.min(Number(base.maxTokens || s.maxTokens) || cap, cap);
     const once = async (sys, o, retry) => {
         const rec = { step: opts.stepLabel || step || 'request', at: Date.now(), inChars: sys.length + user.length, retry: retry || '' };
         if (Array.isArray(opts.calls)) opts.calls.push(rec);
@@ -365,6 +367,16 @@ async function sendWithRetry(s, system0, user, opts) {
         return await once(system, base, '');
     } catch (err) {
         if (opts.signal?.aborted || !(err instanceof ModelError) || !err.retryable) throw err;
+        // (0.15.0) Test mode: the first step that hits the cap stops the whole run, with what it was thinking.
+        if (s.testMode && (err.kind === 'length' || err.kind === 'loop')) {
+            const rec = (opts.calls || []).slice(-1)[0];
+            const info = { step: opts.stepLabel || step || 'request', message: err.message, tail: err.reasoningTail || '', seconds: rec ? Math.round((Date.now() - rec.at) / 1000) : 0, calls: opts.calls || [] };
+            const onStop = opts.onTestStop || opts.signal?.onTestStop;
+            if (onStop) onStop(info);
+            const stop = new ModelError(`Test mode: the ${info.step} request hit the ${TEST_TOKENS.toLocaleString()}-token cap, so the run stopped.`, { reasoningTail: info.tail, kind: 'testStop' });
+            stop.testStop = info;
+            throw stop;
+        }
         if (err.kind === 'length' || err.kind === 'loop') {
             if (opts.noLengthRetry) throw err;
             console.warn(LOG, 'retrying with less thinking after:', err.message);
@@ -379,6 +391,11 @@ async function sendWithRetry(s, system0, user, opts) {
 }
 
 function errorHtml(prefix, err, signal) {
+    const stop = err?.testStop || signal?.testStop;
+    if (stop) {
+        const rows = (stop.calls || []).map(r => `${r.step}${r.retry ? ` [${r.retry}]` : ''}: ${Math.round((r.ms || 0) / 1000)} s${r.meta?.usage?.completion_tokens !== undefined ? `, ${r.meta.usage.completion_tokens} out` : ''}${r.error ? ' (stopped)' : ''}`);
+        return `<div class="cu-warn"><b>Test mode:</b> the ${esc(stop.step)} request hit the ${TEST_TOKENS.toLocaleString()}-token cap${stop.seconds ? ` after ${stop.seconds} s` : ''}, so the run stopped. Nothing was saved.</div>${rows.length ? `<div class="cu-muted">Requests so far: ${esc(rows.join(' · '))}</div>` : ''}${stop.tail ? `<details open><summary>End of its thinking</summary><pre class="cu-pre">${esc(stop.tail)}</pre></details>` : ''}`;
+    }
     if (signal?.aborted) return '<div class="cu-warn">Cancelled.</div>';
     const tail = err?.reasoningTail ? `<details><summary>End of the model's thinking</summary><pre class="cu-pre">${esc(err.reasoningTail)}</pre></details>` : '';
     return `<div class="cu-warn">${esc(prefix)}: ${esc(err?.message || err)}${err instanceof ModelError && err.retryable ? ' (tried twice)' : ''}</div>${tail}`;
@@ -660,6 +677,17 @@ function cardHead(card, extra = '') {
 
 async function runCard(card, kinds, read, s, block, status, signal, counter, relog = false) {
     const c = ctx();
+    // (0.15.0) This card's own stop: the window's Stop, or in test mode the first request that hits the cap.
+    const ctl = new AbortController();
+    if (signal) {
+        if (signal.aborted) ctl.abort();
+        else signal.addEventListener('abort', () => ctl.abort(), { once: true });
+    }
+    ctl.signal.onTestStop = (info) => {
+        ctl.signal.testStop = info;
+        ctl.abort();
+    };
+    signal = ctl.signal;
     const started = Date.now();
     const elapsed = () => `${Math.round((Date.now() - started) / 1000)} s`;
     const content = await readEntry(card.world, card.uid);
@@ -765,38 +793,63 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     // The whole log kept for this card, for telling whether a later scene calls back to a history beat.
     job.logAll = log.lines.slice();
     const progress = what => ({ contentChars, reasoningChars }) => status.text(`${card.title} (${counter}): ${what}… ${elapsed()} · thinking ${reasoningChars.toLocaleString()} chars · writing ${contentChars.toLocaleString()} chars`);
-    status.text(`${card.title} (${counter}): updating the card from ${job.log.length} log lines…`);
-    let reply;
+    // (0.15.0) The update goes out as up to three smaller calls side by side, each with only the lines it may
+    // change: the entry for the player character, the other relationship entries, and the rest of the card. Lines
+    // another step writes (how they are with the player character) are left out of the card it sees.
+    const relRange = sectionRanges(content).find(r => r.kind === 'relationships');
+    const personaIdx = personaEntryLines(content, personaNames);
+    const owned = portraitOn ? targetIdx : new Set();
+    const groupOf = (i) => {
+        if (personaIdx.has(i)) return 'persona';
+        if (relRange && i > relRange.start && i < relRange.end) return 'others';
+        return 'rest';
+    };
+    const groups = { persona: new Set(), others: new Set(), rest: new Set() };
+    for (const r of ranges) for (let i = r.start + 1; i < r.end; i++) if (contentLines[i].trim() && !owned.has(i)) groups[groupOf(i)].add(i);
+    const u = c.name1 || 'the player character';
+    const scopeText = {
+        persona: `THIS CALL COVERS the entry for ${u} only. Other calls update the rest of the card at the same time: put a fact here only if it belongs in this entry.`,
+        others: 'THIS CALL COVERS the RELATIONSHIPS entries shown only. Other calls update the rest of the card at the same time: put a fact here only if it belongs in one of these entries.',
+        rest: 'THIS CALL COVERS the sections shown (everything outside RELATIONSHIPS). Other calls update the relationship entries at the same time: put a fact here only if it belongs in one of these sections.',
+    };
+    const asks = Object.entries(groups).filter(([, set]) => set.size).map(([name, set]) => ({ name, set }));
+    status.text(`${card.title} (${counter}): updating the card from ${job.log.length} log lines, ${asks.length} part${asks.length === 1 ? '' : 's'} at once…`);
+    let replies;
     try {
-        reply = await sendWithRetry(s, systemPrompt(c.name1, { portrait: portraitOn }), userPrompt({
-            card: job.numbered, title: card.title, sections: job.sections, log: job.log,
-            trackers: job.trackers, storyDate: job.storyDate, tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook,
+        replies = await Promise.all(asks.map(a => sendWithRetry(s, systemPrompt(c.name1, { portrait: portraitOn }), userPrompt({
+            card: numberSome(content, a.set), title: card.title, sections: job.sections, log: job.log,
+            trackers: job.trackers, storyDate: job.storyDate, days: job.days, notebook: a.name === 'persona' || asks.length === 1 ? job.notebook : [],
+            scope: asks.length > 1 ? scopeText[a.name] : '',
         }), {
             signal,
             reasoning: s.updateThinking,
             model: s.updateModel,
-            step: 'update', calls,
+            step: 'update', stepLabel: `update (${a.name === 'persona' ? `entry for ${u}` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, calls,
             onProgress: progress('updating the card'),
-            onRetry: () => status.text(`${card.title} (${counter}): the model got stuck, trying once more…`),
-        });
+        })));
     } catch (err) {
         console.error(LOG, err);
         block.html(`${cardHead(card, elapsed())}${errorHtml('Updating the card failed', err, signal)}<div class="cu-muted">The log is saved, so the next run goes straight to this step.</div>${logDetails(newLines)}`);
         return;
     }
+    const reply = replies.join('\n\n');
     const parsed = parseOps(reply);
+    parsed.storyDate = parsed.storyDate || '';
+    parsed.now = [...new Set(parsed.now)].slice(0, 15);
+    parsed.none = parsed.none || replies.every(r => /<none\s*\/?>/i.test(r) && !/<change\b/i.test(r));
+    for (const o of parsed.ops) o.sourceText = expandSource(o.sourceText, job.log);
     // What a change's <source> may quote: the log, the notebook, the tracker rows and the update's own "true now" lines.
     // (0.13.0) The card's lines, for a removal that names the line that already says it; where the run started
     // reading, for finding quotes in the newest messages first.
     job.src = { log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
-    const raws = [['Model reply', reply]];
+    const raws = asks.map((a, k) => [`Update reply (${a.name === 'persona' ? `entry for ${u}` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, replies[k]]);
 
     // Steps 2b and 2c go out side by side (0.14.0): both work from the update's changes.
     const settle = p => p.then(r => ({ r }), e => ({ e }));
-    const doSweep = s.sweepDrafts && (ops.length || parsed.now.length);
-    // When something ended or changed, the lines that may rest on it are answered one by one.
-    const toTest = doSweep ? linesToTest(content, { now: parsed.now, ops: ops.filter(o => !o.invalid), skip: portraitOn ? targetIdx : null }) : [];
+    // When something ended or changed, the lines that name it are answered one by one; with none, no request.
+    const toTest = s.sweepDrafts ? linesToTest(content, { now: parsed.now, ops: ops.filter(o => !o.invalid), skip: portraitOn ? targetIdx : null }) : [];
+    const doSweep = toTest.length > 0;
     const sweepAsk = doSweep ? settle(sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
         card: job.numbered, title: card.title, sections: job.sections, now: parsed.now, log: job.log,
         trackers: job.trackers, storyDate: job.storyDate, ops: ops.filter(o => !o.invalid),
@@ -818,15 +871,23 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             const sweepReply = got.r;
             raws.push(['Reply for lines no longer true', sweepReply]);
             const found = parseOps(sweepReply);
+            for (const o of found.ops) o.sourceText = expandSource(o.sourceText, job.log);
             const first = ops.length;
             ops = resolveOps(content, [...ops, ...found.ops.map((o, k) => ({ ...o, id: first + k + 1, source: 'sweep' }))], ranges, { dates });
-            sweep = { ran: true, changes: found.ops.length, toTest, holds: parseHolds(sweepReply) };
+            // (0.15.0) Holds name log lines by number; "unsure" leaves the line as it is, listed for the player.
+            const holds = parseHolds(sweepReply);
+            job.unsure = new Set();
+            for (const [n, q] of holds) {
+                if (/^\s*unsure\s*$/i.test(q)) job.unsure.add(n - 1);
+                else holds.set(n, expandSource(q, job.log));
+            }
+            sweep = { ran: true, changes: found.ops.length, toTest, holds };
             job.toTest = toTest;
             job.sweepHolds = sweep.holds;
             job.changeDay = changeDayOf({ now: parsed.now, ops: ops.filter(o => !o.invalid), log: job.log });
         } catch (err) {
             if (signal?.aborted) {
-                block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
+                block.html(`${cardHead(card, elapsed())}${errorHtml('', null, signal)}`);
                 return;
             }
             console.error(LOG, err);
@@ -879,7 +940,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             job.portraitLines = targetIdx;
         } catch (err) {
             if (signal?.aborted) {
-                block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
+                block.html(`${cardHead(card, elapsed())}${errorHtml('', null, signal)}`);
                 return;
             }
             console.error(LOG, err);
@@ -937,7 +998,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         const got = await coherenceAsk;
         if (got.e) {
             if (signal?.aborted) {
-                block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
+                block.html(`${cardHead(card, elapsed())}${errorHtml('', null, signal)}`);
                 return;
             }
             console.error(LOG, got.e);
@@ -960,7 +1021,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             const got = await cutAsk;
             if (got.e) {
                 if (signal?.aborted) {
-                    block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
+                    block.html(`${cardHead(card, elapsed())}${errorHtml('', null, signal)}`);
                     return;
                 }
                 console.error(LOG, got.e);
@@ -1205,7 +1266,8 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const touchedIn = list => new Set(list.filter(o => !o.invalid && !o.dropped && o.type !== 'add').map(o => o.index));
     const touched0 = touchedIn(firstOps);
     const holdNames = [...(job.card.names || []), ...personaNames];
-    out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), job.logAll || job.log, job.changeDay, x.text, holdNames)));
+    out.unsureLeft = (job.toTest || []).filter(x => job.unsure && job.unsure.has(x.index) && !touched0.has(x.index));
+    out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.unsure && job.unsure.has(x.index)) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), [...job.log, ...(job.logAll || [])], job.changeDay, x.text, holdNames)));
     // (0.14.0) A change to a line that rests on what ended: the check reads every clause of it against what is true now.
     const restIdx = new Set((job.toTest || []).map(x => x.index));
     for (const op of firstOps) if (!op.invalid && op.type !== 'add' && restIdx.has(op.index)) op.restsOnEnded = true;
@@ -1216,7 +1278,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         say('checking the changes');
         try {
             const related = new Map(live.map(o => [o.id, relatedLines(job.content, o.index)]));
-            const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: job.notebook, related }), {
+            const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false, notebook: job.notebook.length > 0 }), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: job.notebook, related }), {
                 signal, reasoning: s.checkThinking, step: 'check', calls: job.calls, onProgress: progress('checking the changes'),
             });
             out.raws.push(['Check reply', reply]);
@@ -1256,7 +1318,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const staleLeft = () => fixable.filter(x => !x.fixedBy && !out.staleHeld.has(x.line - 1) && !touchedIn(ops).has(x.line - 1));
     const beforeLeft = () => {
         const t = touchedIn(ops);
-        return out.before.filter(x => !t.has(x.index) && !out.beforeHeld.has(x.index));
+        return out.before.filter(x => !t.has(x.index) && !out.beforeHeld.has(x.index) && !(job.unsure && job.unsure.has(x.index)));
     };
 
     // Up to two fix rounds for what fails, each followed by a check of what it wrote (0.13.0).
@@ -1301,18 +1363,25 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         }
         for (const op of flagged) if (op.invalid) op.fixTried = true;
         const fx = parseOps(fixReply);
+        for (const o of fx.ops) o.sourceText = expandSource(o.sourceText, job.log);
         out.conflicts.push(...fx.conflicts);
         const summary = { ran: true, round, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0, stancesAdded: 0, refused: 0, lintFixed: 0, beforeFixed: 0, beforeHeld: 0, staleHeld: 0 };
         // Lines written before the change (and stale lines) that the fix step kept, with a log line from that day or later.
         const fixHolds = parseHolds(fixReply);
+        for (const [n, q] of fixHolds) {
+            if (/^\s*unsure\s*$/i.test(q)) {
+                (job.unsure ||= new Set()).add(n - 1);
+                fixHolds.delete(n);
+            } else fixHolds.set(n, expandSource(q, job.log));
+        }
         for (const x of bLeft) {
-            if (holdsVerified(fixHolds.get(x.index + 1), job.logAll || job.log, job.changeDay, x.text, holdNames)) {
+            if (holdsVerified(fixHolds.get(x.index + 1), [...job.log, ...(job.logAll || [])], job.changeDay, x.text, holdNames)) {
                 out.beforeHeld.add(x.index);
                 summary.beforeHeld++;
             }
         }
         for (const x of sLeft) {
-            if (holdsVerified(fixHolds.get(x.line), job.logAll || job.log, null, x.quote, holdNames)) {
+            if (holdsVerified(fixHolds.get(x.line), [...job.log, ...(job.logAll || [])], null, x.quote, holdNames)) {
                 out.staleHeld.add(x.line - 1);
                 summary.staleHeld++;
             }
@@ -1428,6 +1497,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     // Lines written before the change that no round answered stay as they are, listed: they were never shown to
     // fail, only to rest on something that ended. Removing them unanswered would cut the author's lines wholesale.
     out.beforeLeft = beforeLeft();
+    out.unsureLeft = (job.toTest || []).filter(x => job.unsure && job.unsure.has(x.index));
     const g = gate(job, ops, { stale: staleLeft(), why: out.rounds.length >= 2 ? 'two fix rounds' : out.rounds.length === 1 ? 'the fix round' : 'the checks' });
     out.ops = g.ops;
     out.dropped.push(...g.dropped);
@@ -1517,6 +1587,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const outdated = [
         ...stale.map(x => `line ${x.line} (${x.label}): ${x.text}${x.allowed ? '' : ' — not in the sections you ticked'}`),
         ...(result.beforeLeft || []).filter(x => !result.ops.some(o => !o.invalid && o.type !== 'add' && o.index === x.index)).map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — written before ${changeDay}; the fix step neither rewrote it nor showed it still holds`),
+        ...(result.unsureLeft || []).filter(x => !result.ops.some(o => !o.invalid && o.type !== 'add' && o.index === x.index)).map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — may rest on what ended; the model was unsure, so it is left as it is`),
         ...((result.gate && result.gate.outside) || []).map(x => `${x} — not in the sections you ticked, so left as it is`),
         ...(parsed.conflicts || []), ...(result.conflicts || []),
     ];
@@ -2456,6 +2527,7 @@ function settingsHtml() {
         <textarea id="cu_body" class="text_pole" rows="2" placeholder="thinking: {type: enabled}"></textarea>
         <div id="cu_body_error" class="cu-warn" style="display:none"></div>
         <label class="checkbox_label" title="Sends provider.sort: throughput, so OpenRouter picks the provider that writes fastest. Extra body parameters can still add an ignore list."><input type="checkbox" id="cu_fastest"><span>OpenRouter: fastest provider first</span></label>
+        <label class="checkbox_label" title="For testing changes cheaply: every request is capped at 8,000 tokens, thinking included, and the first one that hits the cap stops the run and shows the end of its thinking."><input type="checkbox" id="cu_test_mode"><span>Test mode (8,000-token cap per step; stop at the first cap)</span></label>
         <label for="cu_cards_at_once" title="How many ticked cards are drafted side by side.">Cards drafted at the same time</label>
         <input id="cu_cards_at_once" class="text_pole" type="number" min="1" max="6" step="1">
         <label for="cu_update_model">Model for updating and tightening (empty = same as above)</label>
@@ -2540,6 +2612,7 @@ function bindSettings() {
     $('#cu_update_model').val(s.updateModel).on('input', function () { s.updateModel = this.value.trim(); save(); });
     $('#cu_check').prop('checked', !!s.checkDrafts).on('change', function () { s.checkDrafts = !!this.checked; save(); });
     $('#cu_fastest').prop('checked', s.fastestProvider !== false).on('change', function () { s.fastestProvider = !!this.checked; save(); });
+    $('#cu_test_mode').prop('checked', !!s.testMode).on('change', function () { s.testMode = !!this.checked; save(); });
     $('#cu_cards_at_once').val(Number(s.cardsAtOnce) || 3).on('input', function () { s.cardsAtOnce = Math.max(1, Math.min(6, Number(this.value) || 1)); save(); });
     $('#cu_fix').prop('checked', !!s.fixDrafts).on('change', function () { s.fixDrafts = !!this.checked; save(); });
     $('#cu_sweep').prop('checked', !!s.sweepDrafts).on('change', function () { s.sweepDrafts = !!this.checked; save(); });

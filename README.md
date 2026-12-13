@@ -444,6 +444,15 @@ with you go out side by side, and so do the final read and the cuts; ticked card
 (**Cards drafted at the same time**, 3 by default). With OpenRouter, **fastest provider first** sends
 `provider.sort: throughput` (on by default; Extra body parameters can add an ignore list).
 
+**0.15.0.** The update goes out as up to three calls side by side (the entry for your persona, the other
+relationship entries, the rest of the card), each seeing only the lines it may change; lines the rewrite of how
+they are with you owns are left out. It goes through the log once and writes each change as it decides it. The log
+lines are numbered and a change names its source by number (L12); code checks the quote. A line made untrue gets
+its clause cut or put in the past tense, never the event restated. Size is only the cut step's work. The pass for
+lines no longer true gets only the lines that name what ended, nothing else of the card; an "unsure" leaves the line
+as it is, listed. **Test mode** caps every request at 8,000 tokens and stops the run at the first cap hit, showing
+the end of that step's thinking.
+
 **Save run report** writes the time and tokens of each request, the card as it will be saved, every change with whether it is ticked, blocked or
 dropped and why, the log lines used and every model reply to a text file.
 

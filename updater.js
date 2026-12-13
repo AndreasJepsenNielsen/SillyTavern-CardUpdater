@@ -471,7 +471,7 @@ export function thinkingLeash(step) {
     const d = DECIDES[step];
     if (!d) return '';
     return `\n\nHOW LONG TO THINK
-This step decides only ${d[0]}. Go through what you are given once and decide each item once; you are done when ${d[1]}: then write the reply. Don't draft the reply in your thinking, don't go back over what you have decided, and don't check what the code checks after you (quotes against the chat, message numbers, dates, counts, line numbers, the rules it lists). Think a few thousand tokens, not tens of thousands.`;
+This step decides only ${d[0]}. One pass: take each item once, decide it, and write its block right away; you are done when ${d[1]}. Don't plan first and write after, and don't go back over an item you have decided. When you are unsure, leave it as it is and go on. Code checks after you (quotes against the chat, message numbers, dates, counts, the order of lines), so don't. Think a few thousand tokens, not tens of thousands.`;
 }
 
 /** The most tokens a step may use, thinking included (0.14.0). */
@@ -622,7 +622,7 @@ export function isStanceItem(op, stances = []) {
 /** Where each kind of fact lives, so the card says everything once. */
 function sayItOnce(u) {
     return `SAY IT ONCE
-Each fact lives in one section, its home. Before you write a fact, find every place the card already states it. Keep it in its home; anywhere else, cut it, or keep a few words only when that section needs a different angle on it.
+Each fact lives in one section, its home. Write a new fact in its home only, and don't restate it anywhere else.
 - An event goes in Shared history, dated, and, only if it changes how they act from now on, in one behaviour line. Now, Wants, Hides, Speech, As it grows and INTIMACY never retell it.
 - Anything involving ${u}, even when other people were there too: only in their entry for ${u} under RELATIONSHIPS. Never in HISTORY or KNOWLEDGE. Another person's entry mentions ${u} only for what is about that person (what they hide from that person, for example).
 - An event with another person who has an entry: that person's entry (a few words in Shared history, or their Now line), not HISTORY.
@@ -635,8 +635,7 @@ Each fact lives in one section, its home. Before you write a fact, find every pl
 - Where they stand in a group: STANDING.
 - Where things stand now (who they live with, work for, are with): IDENTITY, or the Now line of that person's entry.
 - A number (money, a count, an age, a distance) for one thing lives on one line. Other lines name the thing without the figure. Two lines never give different figures for the same thing.
-- Never add a line the card already says somewhere else. A different angle is not a repeat: one entry says what happened between those two, SECRETS says who it is hidden from, another person's entry says how it touched them. The same fact told the same way twice is a repeat.
-- When you change one line of a relationship entry, read the entry's other lines (Now, Wants, Hides, Speech, As it grows) and change any that no longer agree with it.`;
+- Never add a line the card already says somewhere else. A different angle is not a repeat: one entry says what happened between those two, SECRETS says who it is hidden from, another person's entry says how it touched them. The same fact told the same way twice is a repeat.`;
 }
 
 /** What survives when lines are condensed, in order; what goes first. */
@@ -655,24 +654,22 @@ Never soften, censor or drop explicit or sexual facts; keep them in the card's o
 
 /** How to handle names and contradictions; both end up as warnings in the review. */
 const CHECKS = `NAMES AND CONTRADICTIONS
-- Write a name for who did something only when the log or the card says it plainly. If you are not sure who did it, write [check: what is unclear] in its place instead of guessing.
+- Write a name for who did something only when the log or the card says it plainly. If you are not sure who did it, leave that fact out.
 - Keep who did what to whom exactly as the log has it, and name each act as the log does. Never turn one act into another (touching into sex, a kiss into more), never swap who watched and who acted, and never merge two events into one. When the same event goes into two entries, both must say the same thing.
-- A Speech line says how this character talks to that person. What the other person says, thinks or calls them is not Speech; leave it out or put it in Shared history.
-- When the log shows the character saying or doing something that contradicts a line in the card (a trait, a belief, a fear, how they see someone), change that line if its section is one you may change. Otherwise report it, one per contradiction:
-<conflict>the card line, quoted -> what the story shows now, with the date</conflict>`;
+- A Speech line says how this character talks to that person. What the other person says, thinks or calls them is not Speech; leave it out or put it in Shared history.`;
 
 
 const KEEP_IT_SHORT = `KEEP IT SHORT AND PLAIN
 The roleplay model reads the whole card on every turn, so every line costs on every reply, and it copies the way the card is written.
 - One event per line. A day with several events gets several short dated lines, never one long line. This wins over copying the card: if older lines in a list are long paragraphs, new lines are still one event each.
 - The date is enough. Leave out clock times unless the time itself matters (a deadline, a near miss).
-- Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no half-quotes, no phrase that only makes sense if you remember the scene. Quote words only when the exact words matter, and then quote the whole sentence.
+- Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no phrase that only makes sense if you remember the scene.
 - Write like the rest of the card: flat facts. No literary turns, no lines that land, no summing up, no clothes, rooms, weather or other colour.
 - Only events where this character acted, or that changed what they do, want or know from now on. Leave out what happened to the people around them (someone's car, someone else's news) unless it changed something for this character. A scene that changed nothing for them gets no line.
-- Shared history in a RELATIONSHIPS entry holds the beats later scenes call back to and the ones that changed where the two stand (about five), each its own short dated line. When you add one, remove older lines that nothing later refers to (no later line, scene or field), and say so in the reason; what the character learned from a removed line stays under Knows. One day gets at most two new lines. Each keeps the moment, the words said and what changed between them, in one or two sentences of about 40 words at most, and cuts the rest, even when older lines are longer.
+- A Shared history line keeps the moment, the words said and what changed between the two, in one or two sentences.
 - A Shared history line records what happened and what was said. How the character took it is left out, or said as that moment's act ("answered flat and set a condition"), never as a manner phrase that reads like a trait ("without performing hurt", "refused to", "never shows", "as always").
-- A history line that records what someone said quotes their key words exactly, from the log. Never reword their reason, and never add to it: no "saying … that …" in other words.
-- When a new fact replaces an old one, change the old line instead of adding a new one.
+- A line that records what someone said quotes their words exactly as the log has them. Never reword them, and never add to them: no "saying … that …" in other words.
+- When a new fact replaces an old one, change the old line instead of adding a new one. Never merge two lines into one.
 - The exception: the Now, Wants, Hides and Speech lines of the entry for the player character describe how things stand with them in a few plain sentences. Shorten those, but never down to a label.`;
 
 /** "CARD SIZE" line for the prompts. */
@@ -696,9 +693,8 @@ export function storyDaysNote(dates) {
 
 /** The rules for writing changes, shared by the update step and the fix step. */
 function updateRules(u, { portrait = false } = {}) {
-    return `${portrait ? `${portraitNote(u)}
-
-` : ''}WHAT TO CHANGE
+    void portrait; // (0.15.0) lines another step writes are left out of the card, not ruled out here
+    return `WHAT TO CHANGE
 - Only what will still be true weeks of story time from now: who they are with and on what terms, where they live and work, what they now know, secrets that came out, goals reached or dropped, people who came into or left their life, lasting changes to how they look.
 - Never write a passing state into the card: mood, where they are right now, what they are doing that day, injuries that heal within days, plans for the day. The game tracks those itself.
 - A plan, a promise for later or a date set for something (dinner next week, Tuesday 3 June) is a plan: a dated line in Shared history saying it was set. It becomes an event only where a later log line shows it happen, and a habit only where the log shows it happen on more than one day. One act is history, not behaviour: a behaviour line (ORDINARY DAY, Now, SMALL HABITS, INTIMACY, PERSONALITY) needs the act on more than one day, or the character saying it is theirs (always, every time, I like it when).
@@ -706,10 +702,10 @@ function updateRules(u, { portrait = false } = {}) {
 - Use only facts the log or the card states. Add no causes, reasons, motives, feelings or details the log doesn't give (why someone came, what they had just finished, that something was unannounced). Check every fact you write against the rest of the card too: if the card says something happened before, don't write that it never did.
 - What a character thinks, guesses, suspects or jokes is not a fact. A suspicion goes in as one ("Suspects W, no confirmation", or a question in their own words: "wants to know where he was that night"), never as an event no scene showed ("what he saw there that night"). A joke or a nickname said once is that day's words, not a fact or a habit. Every new trait or behaviour line needs a log line that shows it; quote that line in the source.
 - Count by occasion, never by message bubble: texts sent together are one text. Write what was done and when ("texted him on Day 32 and Day 33"), never a running count or a verdict ("five times", "has not stopped since").
-- Read every line of the card against the log, not only the lines about the newest events. A line the log shows is no longer true gets changed wherever it is: a trait the character has now acted against for good, a "has none" or "never" the story has ended, a rule that was broken, a relationship that changed, a goal finished or dropped, a belief the story disproved, wanting to keep something they are leaving, a fear of losing what they have already given up.
-- A new fact ends an old one when both can't be true at once: moving out ends wanting to keep the place; saying someone is not the one you are waiting for ends wanting them back; breaking a rule ends keeping it. Then change or remove the old part. Never leave both, in one line or on the card.
+- A line the new fact makes untrue (the old home, an arrangement that ended, a rule now broken): cut the clause that is no longer true, or put it in the past tense. Never restate the event in that line; the event lives only in its Shared history line.
+- When you are unsure whether a fact holds, or whether a line needs a change, leave the line as it is and go on. Don't argue it.
 - The latest word wins. Within one scene a later order, promise or answer replaces an earlier one on the same matter, and an order or rule given for one moment or one scene (no talking during sex, eyes on the road) is not a lasting rule unless the speaker says it is (always, every time, from now on) or later scenes keep it up. A log line marked Lasting can be wrong about this: check it against the log lines after it from the same scene.
-- When an event shows a lasting change in how they talk, cope or behave with one person, it goes in that person's entry: its Now and Speech lines say how they are with that person now. A general line (in PERSONALITY, SPEECH AND VOICE, SMALL HABITS, COPING, LIKES or FEARS) that it contradicts gets a sentence of its own about that person ("With ${u}, since Day 7 - Friday 23 May, she cries in front of him."), replacing any earlier words about them in that line. Never join it onto another sentence with a comma or a semicolon. When the change is with everyone, change the general line itself.
+- When an event shows a lasting change in how they talk, cope or behave with one person, it goes in that person's entry: its Now and Speech lines say how they are with that person now. A general line (in PERSONALITY, SPEECH AND VOICE, SMALL HABITS, COPING, LIKES or FEARS) that it contradicts gets a sentence of its own about that person ("With ${u} she cries in front of him."), replacing any earlier words about them in that line. Never join it onto another sentence with a comma or a semicolon. When the change is with everyone, change the general line itself.
 - When the character points to an earlier self ("the real me", "who I used to be", "the girl I was with her"), write what that self is like (how they talked, what they did, what made them happy) from the card and the story, never only the label or the few words a scene used about it.
 - PERSONALITY changes only when the log shows a lasting change over many scenes and days, not after one event. Events change mood, closeness and choices, not who someone is. If you do change a PERSONALITY line, say in the reason which events show it.
 - BODY changes only for something lasting on the body: a new tattoo, a piercing, a scar. Never marks, bruises, soreness or anything that fades within days.
@@ -721,22 +717,20 @@ ${sayItOnce(u)}
 
 ${KEEP_IT_SHORT}
 
-${keepWhatMatters(u)}
-
 ${CHECKS}
 
 HOW TO WRITE A CHANGE
-- Write the <source> first: copy the log lines the change rests on, word for word, with their message numbers and the words each one quotes from its message. Then write the line from them and nothing else. Code checks every source: a change that adds anything needs a source line whose quoted words are in the message it names, or it is not made. A log line marked [quote not found], [no quote] or [no source], or one taken from a summary, is not a source.
+- In <source>, name the log lines the change rests on by their numbers (L12, L15), then write the line from them and nothing else. A log line is a source as a whole: code checks its quote against the chat, so you don't. A line marked [quote not found], [no quote] or [no source], or one from a summary, is not a source.
 - A change only rewrites the lines it names. Every other line of the card stays exactly as it is.
-- A Knows line about ${u} that comes from his words quotes his words in the source, and says what his words say: no more, and nothing else.
+- A Knows line about ${u} that comes from his words quotes his words, and says what his words say: no more, and nothing else.
 - A behaviour line (Speech, Wants, PERSONALITY, SMALL HABITS, INTIMACY, ORDINARY DAY) needs log lines from two different days in its source, or the character's own words saying it is theirs ("I always…", "I want…", "that's how I am").
 - To change part of a line: quote the words to change exactly in <find>, and give what replaces them in <new>. Every other word of the line stays as it is. Use this for any line longer than about thirty words. To add words at the end of a line, quote its last few words in <find> and repeat them in <new> with the addition.
 - When you change part of a line, read the whole line as it will read afterwards against what is true now. Every clause in it must still be true; change any that isn't, with a longer <find> or by giving the whole line.
 - Every fact you write must agree with your other changes and with the rest of the card.
 - To change a short line as a whole: give the whole line as it should read in <new>, without <find>. Keep every clause of the old line that the story hasn't contradicted word for word, punctuation included; change only the words that are no longer true.
 - A line that lists what someone wants, likes, fears, knows or hides grows: add the new part and keep the earlier parts that still hold. Replace a part only when the log shows it ended, and say so in the reason.
-- To add a line: say which existing line it goes after, and write it with the same leading spaces, bullet and field label as the lines around it. In a dated list, a new line goes in date order: after the last line with an earlier or the same date and time of day.
-- Remove a line, or words from a line, only when the log shows they are no longer true, the card already says them elsewhere, or it is a Shared history beat that nothing later refers to. A removal's <source> is the log line that shows it is no longer true, copied with its message number and quote, or "line N" for the line that already says it.
+- To add a line: say which existing line it goes after, and write it with the same leading spaces, bullet and field label as the lines around it. Code puts dated lines in date order.
+- Remove a line, or words from a line, only when the log shows they are no longer true or the card already says them elsewhere. A removal's <source> is the number of the log line that shows it is no longer true (L12), or "line N" for the line that already says it.
 - Never write line numbers into the text.
 - KNOWLEDGE lines use: "Knows X. Learned it from Y on [date]." / "Believes Z. Z is false." / "Suspects W, no confirmation."
 - RELATIONSHIPS: one entry per person, as things stand now. If two people have stopped speaking or got together, the entry's Now line says what the character does now.
@@ -755,21 +749,21 @@ HOW TO WRITE A CHANGE
 }
 
 const CHANGE_FORMAT = `<change type="edit" line="57">
-<source>the log lines this change rests on, copied word for word with their message numbers and quotes</source>
+<source>L12, L15 (the numbers of the log lines it rests on)</source>
 <find>the exact words in line 57 to change</find>
 <new>what replaces them</new>
 <reason>anything the source alone doesn't show, if needed</reason>
 </change>
 <change type="edit" line="12">
-<source>the log lines this change rests on, copied word for word with their message numbers and quotes</source>
+<source>L12</source>
 <new>the whole short line as it should read</new>
 </change>
 <change type="add" after="80">
-<source>the log lines this change rests on, copied word for word with their message numbers and quotes</source>
+<source>L12</source>
 <new>the new line</new>
 </change>
 <change type="remove" line="12">
-<source>the log line that shows it is no longer true, copied with its message number and quote; or "line 40" when line 40 already says it</source>
+<source>L12 (the log line that shows it is no longer true), or "line 40" when line 40 already says it</source>
 <reason>which of the two</reason>
 </change>`;
 
@@ -782,13 +776,13 @@ You don't rewrite the card. You return a short list of changes to single lines. 
 ${updateRules(u, { portrait })}
 
 WHAT TO RETURN
-First, what is true now, as of the newest date in the log: short lines of everything lasting that the card doesn't say yet or says differently. Where they live and with whom; who they are with and on what terms; what they are leaving or have left; rules or promises broken; goals reached, started or dropped; beliefs the story disproved; secrets now out; people who came into their life and terms agreed with them; what they learned about ${u} or told ${u} (every NOTEBOOK line); where ${u} stands and the terms he set; how others now see them; how they now talk, cope or behave differently, and with whom.
+First, at most five short lines of what ended or changed for good, as of the newest date in the log: where they live and with whom, who they are with and on what terms, what they left or ended. Code uses these to find the lines that rested on what ended; another step handles those lines.
 <now>
 - one fact per line
 </now>
-Then the changes that put every one of those facts on the card and take away every line that still says the opposite. One block per change, in this form:
+Then go through the log once, in order. For each log line, decide whether it puts a lasting fact on the card, and if it does, write that change block right away, in this form:
 ${CHANGE_FORMAT}
-Change lines in the sections listed under SECTIONS YOU MAY UPDATE. A general line in another section that a lasting change contradicts (SPEECH AND VOICE, SMALL HABITS, LIKES, FEARS, COPING, LIMITS) may be changed too; those changes are reviewed by hand. Never change CANON POINT, the lines above the first section, or a quoted sample line. Most log lines change nothing on the card. Add any <conflict> lines after the changes. If nothing in the log changes this card, return only <none/> (and any <conflict> lines).
+Don't plan the changes first and write them after, and don't go back over a log line you have answered. Code puts additions in date order. Change lines in the card you are given; never change CANON POINT, the lines above the first section, or a quoted sample line. Most log lines change nothing on the card. If nothing in the log changes this card, return only <none/> (and any <conflict> lines).
 At the very end, on its own line, write the newest story date in the log: <storydate>...</storydate>`;
 }
 
@@ -809,18 +803,43 @@ function notebookBlock(title, notebook, { must = true } = {}) {
     return `NOTEBOOK: THE GAME'S RECORD OF WHAT PEOPLE SAW, HEARD, FOUND OUT, KNOW AND TOLD, LINES NAMING ${title} (${what}):\n<notebook>\n${notebook.join('\n')}\n</notebook>`;
 }
 
-export function userPrompt({ card, title, sections, log, trackers, storyDate, tokens = 0, limit = 0, days = '', notebook = [] }) {
+export function userPrompt({ card, title, sections, log, trackers, storyDate, tokens = 0, limit = 0, days = '', notebook = [], scope = '' }) {
     const parts = [];
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
-    if (tokens) parts.push(sizeNote(tokens, limit));
+    void tokens; void limit; // (0.15.0) size is the cut step's work only
     parts.push(`SECTIONS YOU MAY UPDATE: ${sections.join(', ')}`);
-    parts.push(`WHAT HAPPENED TO ${title} SINCE THE CARD WAS LAST UPDATED (oldest first):\n<log>\n${log.join('\n')}\n</log>`);
+    parts.push(`WHAT HAPPENED TO ${title} SINCE THE CARD WAS LAST UPDATED (oldest first; name a line by its L-number):\n<log>\n${numberLog(log)}\n</log>`);
     if (trackers) parts.push(`THE GAME'S TRACKER ROWS ABOUT ${title} FROM THE LATEST TURN (the current situation; use them for what they know and where things stand, never copy a passing mood into the card):\n<trackers>\n${trackers}\n</trackers>`);
     if (notebook.length) parts.push(notebookBlock(title, notebook));
     if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
     if (days) parts.push(days);
+    if (scope) parts.push(scope);
     parts.push(`List what is true now for ${title}, then the changes to the card. Return only the <now> block, the <change> blocks (or <none/>), any <conflict> lines and the <storydate> line.`);
     return parts.join('\n\n');
+}
+
+/** The log with each line numbered ("L1| - Day 34: …"), so a change names its source by number (0.15.0). */
+export function numberLog(log) {
+    return (log || []).map((l, k) => `L${k + 1}| ${l}`).join('\n');
+}
+
+/**
+ * A source written as log line numbers ("L12, L15") as the log lines themselves, for the code checks and the
+ * review (0.15.0). Anything else in the source (an old-style copied line, "line 40") is kept as it is.
+ */
+export function expandSource(sourceText, log) {
+    const t = String(sourceText ?? '').trim();
+    if (!t) return t;
+    if (!/\bL\d{1,4}\b/.test(t)) return t;
+    const out = [];
+    const rest = t.replace(/\bL(\d{1,4})\b(?:\s*[-–]\s*L?(\d{1,4}))?/g, (m, a, b) => {
+        const from = Number(a);
+        const to = b ? Number(b) : from;
+        for (let k = from; k <= Math.min(to, from + 30); k++) if (log[k - 1]) out.push(log[k - 1]);
+        return ' ';
+    }).replace(/^[\s,;:.()-]+|[\s,;:.()-]+$/g, '').replace(/^(?:and|the log lines?|log lines?|lines?)\b[\s,]*/i, '').trim();
+    if (rest && /[\p{L}]{3}/u.test(rest)) out.push(rest);
+    return out.join('\n');
 }
 
 // ---------------------------------------------------------------- fixing what the check found
@@ -840,8 +859,8 @@ ${CHANGE_FORMAT.replace(/<change type/g, '<change op="3" type')}
 For the notebook lines the checker found missing: put them on the card in the places the NOTEBOOK rule above gives them. All the items that go in the same block are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that block, with missing set to all their numbers (<change missing="1,3,4" type="add" after="80">). When the entry for ${u} has no Knows section yet, that change starts with the heading line "- Knows:".
 For each stance under STANCES THE CARD DOESN'T HOLD YET: add it to the Knows list of the entry for ${u}, his words in quotes, with its date. All of them are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that Knows list, with stance set to all their numbers (<change stance="1,2" type="add" after="80">). A stance is never left out.
 For each line under LINES ALREADY ON THE CARD THAT BREAK A RULE: a change without op that fixes what is named, with lint set to the line's number (<change lint="19" type="edit" line="19">). Change only the words that break the rule: every other word of the line stays exactly as it is (use <find> for the words you change). For a line that says the same thing as another line of its section, keep the event in the first line and say the rest of this one without it, in the past tense where it has ended ("Her terms with him were: …").
-For each line under LINES WRITTEN BEFORE THE CHANGE: rewrite it to how things are now (<change before="19" type="edit" line="19">), or remove it (<change before="19" type="remove" line="19">). Keep it only when a log line from that day or later shows it still holds, by quoting that log line: <holds line="19">the log line, as it reads</holds>.
-For each stale line the checker listed: a change without op that makes the line true again, with stale set to the line's number (<change stale="19" type="edit" line="19">), keeping every part of the line that still holds. Changes outside SECTIONS YOU MAY UPDATE are reviewed by hand. If the checker was wrong about the line, keep it by quoting the log line that shows it still holds: <holds line="19">the log line, as it reads</holds>. A stale line with no change and no <holds> is removed.
+For each line under LINES WRITTEN BEFORE THE CHANGE: cut the clause that is no longer true or put it in the past tense, keeping every other word (<change before="19" type="edit" line="19">), or remove the line when all of it rested on what ended (<change before="19" type="remove" line="19">). Never restate the event that ended it. When it still holds, name the log line from that day or later that shows it: <holds line="19">L12</holds>. When you are unsure: <holds line="19">unsure</holds>, and the line stays as it is.
+For each stale line the checker listed: a change without op that makes the line true again, with stale set to the line's number (<change stale="19" type="edit" line="19">), keeping every part of the line that still holds. Changes outside SECTIONS YOU MAY UPDATE are reviewed by hand. If the checker was wrong about the line, keep it by naming the log line that shows it still holds: <holds line="19">L12</holds>. A stale line with no change and no <holds> stays as it is and is listed for the player.
 Fix only what the checker found. The changes it didn't flag are kept as they are, so don't repeat them and don't add what they already add.`;
 }
 
@@ -849,9 +868,9 @@ export function fixUserPrompt({ card, title, sections, log, trackers, storyDate,
     const parts = [];
     if (round >= 2) parts.push('SECOND AND LAST ROUND. What is listed below still fails after your first fix. A change that still fails after this round is dropped, and its line stays as it was. A line already on the card that still breaks a rule, or a stale line with no change and no <holds>, is removed.');
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
-    if (tokens) parts.push(sizeNote(tokens, limit));
+    void tokens; void limit; // (0.15.0) size is the cut step's work only
     parts.push(`SECTIONS YOU MAY UPDATE: ${sections.join(', ')}`);
-    parts.push(`WHAT HAPPENED TO ${title} SINCE THE CARD WAS LAST UPDATED (oldest first):\n<log>\n${log.join('\n')}\n</log>`);
+    parts.push(`WHAT HAPPENED TO ${title} SINCE THE CARD WAS LAST UPDATED (oldest first; name a line by its L-number):\n<log>\n${numberLog(log)}\n</log>`);
     if (trackers) parts.push(`THE GAME'S TRACKER ROWS ABOUT ${title} FROM THE LATEST TURN:\n<trackers>\n${trackers}\n</trackers>`);
     if (notebook.length) parts.push(notebookBlock(title, notebook));
     if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
@@ -1237,53 +1256,36 @@ export function checkUpdate(kind, oldBody, newBody) {
 // ---------------------------------------------------------------- lines that are no longer true
 
 export function sweepSystemPrompt(userName, { portrait = false } = {}) {
-    const u = userName || 'the player character';
-    return `You find the lines of a character card that are no longer true, and write the change for each. The roleplay model reads this card on every turn as the truth about the character, so a line that is no longer true makes it play the character as they were, not as they are.
+    void userName;
+    void portrait;
+    return `You test lines of a character card against what ended or changed in the story, and write the change for each line that is no longer true. The roleplay model reads this card on every turn as the truth about the character.
 
-You get the card with numbered lines, WHAT IS TRUE NOW (as of the newest date), the log of what happened, and the changes already planned. Go through the card section by section, line by line, from the first section to the last, including SPEECH AND VOICE, LIKES, FEARS, COPING, SMALL HABITS, LIMITS, STANDING and ORDINARY DAY. Test each line against WHAT IS TRUE NOW and the log. Look especially for:
-- where they live and who with, and what they are leaving or have left;
-- who they are with and on what terms, and how others now see them;
-- rules and promises already broken;
-- beliefs the story has disproved;
-- goals finished or dropped, and lines about wanting to keep something they are leaving;
-- fears of losing something they have already chosen to give up;
-- habits, and ways of talking, coping or behaving, that have changed for good.
-When where they live, or who they are with, has changed, go through GOALS, SECRETS, FEARS, LIMITS, STANDING, ORDINARY DAY, SOCIAL WORLD, KNOWLEDGE and every relationship entry for lines that still assume the old home or relationship: keeping someone believing she still lives there, a front desk that knows her by sight, a rule tied to the old place. Test Knows lines too: a later scene that shows the opposite ends one ("stopped asking about him", then he came to the door asking).
-A new fact ends an old one when both can't be true at once: moving out ends wanting to keep the place; saying someone is not the one you are waiting for ends wanting them back; breaking a rule ends keeping it.
+You get only the lines to test, each with its number and the section or entry it sits in, what ended or changed (WHAT IS TRUE NOW), and the numbered log. Code picked these lines because they name what ended; another step has already written the new events.
 
-For each line that is no longer true, write the change that makes it true again, keeping every part of the line that still holds. When it is no longer true with one person only, that person's entry says how they are with them now, and the general line gets a sentence of its own about them ("With ${u}, since Day 7 - Friday 23 May, she …."), replacing any earlier words about them in that line; never a clause joined on with a comma or a semicolon. Skip lines a planned change already fixes. Don't add events; that is the planned changes' job. Never change CANON POINT, the lines above the first section, or a quoted sample line.
+Answer each line once, in order, with one block:
+- It still holds: <holds line="N">L12</holds>, naming the log line that shows it still holds.
+- A clause of it is no longer true: a change that cuts that clause or puts it in the past tense, and keeps every other word of the line. Never restate the event that ended it (the move, the break-up); the event lives only in its Shared history line.
+- The whole line rested on what ended (a secret kept because of it, a wish to get away from it, a fear of losing it, a habit tied to it): remove it.
+- You are unsure: <holds line="N">unsure</holds>. Code leaves the line as it is and lists it for the player. Don't argue it.
 
-${updateRules(u, { portrait })}
-
-WHAT TO RETURN
-One block per line that is no longer true, in this form:
+To change part of a line, quote the exact words in <find> and give what replaces them in <new>; an empty <new> cuts them. In <source>, name the log line by its L-number; code checks its quote, so you don't.
 ${CHANGE_FORMAT}
-In the source, quote the log lines, or the line of WHAT IS TRUE NOW, that the old line contradicts.
-When LINES TO TEST are given, answer every one of them: a <change> for it, or
-<holds line="N">the words in WHAT IS TRUE NOW or the log that keep it true</holds>
-A line that rests on something that ended (a secret kept because of it, a wish to get away from it, a contradiction built on it) is no longer true. If every line is still true and no LINES TO TEST are given, return only <none/>.`;
+Return only the <change> and <holds> blocks, one per line tested.`;
 }
 
-export function sweepUserPrompt({ card, title, sections, now, log, trackers, storyDate, ops, tokens = 0, limit = 0, days = '', notebook = [], toTest = [] }) {
+export function sweepUserPrompt({ title, now, log, storyDate, days = '', toTest = [] }) {
     const parts = [];
-    parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
-    if (tokens) parts.push(sizeNote(tokens, limit));
-    parts.push(`SECTIONS THE PLAYER TICKED: ${sections.join(', ')}. Changes in other sections are fine; they are reviewed by hand.`);
+    parts.push(`LINES TO TEST (${title}'s card; only these):\n${toTest.map(x => `line ${x.index + 1} (${x.label || 'top'}): ${x.text.trim()}`).join('\n')}`);
     parts.push(`WHAT IS TRUE NOW:\n<now>\n${(now || []).join('\n') || '(not listed; use the log)'}\n</now>`);
-    parts.push(`WHAT HAPPENED TO ${title} SINCE THE CARD WAS LAST UPDATED (oldest first):\n<log>\n${log.join('\n')}\n</log>`);
-    if (trackers) parts.push(`THE GAME'S TRACKER ROWS ABOUT ${title} FROM THE LATEST TURN:\n<trackers>\n${trackers}\n</trackers>`);
-    if (notebook.length) parts.push(notebookBlock(title, notebook, { must: false }));
+    parts.push(`WHAT HAPPENED TO ${title} SINCE THE CARD WAS LAST UPDATED (oldest first; name a line by its L-number):\n<log>\n${numberLog(log)}\n</log>`);
     if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
     if (days) parts.push(days);
-    parts.push(`CHANGES ALREADY PLANNED:\n${ops.length ? ops.map(describeOp).join('\n\n') : '(none)'}`);
-    if (toTest.length) parts.push(`LINES TO TEST (something these lines may rest on ended or changed; answer every one with a <change> or a <holds>):\n${toTest.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()}`).join('\n')}`);
-    parts.push(`Go through every line of the card for ${title} and return a <change> for each line that is no longer true${toTest.length ? ', and a <change> or a <holds> for every line under LINES TO TEST' : ', or <none/>'}.`);
+    parts.push(`Answer every line under LINES TO TEST with one <change> or one <holds>.`);
     return parts.join('\n\n');
 }
 
 const CHANGE_WORD_RE = /\b(?:ended|ends|ending|left|leaves|moved out|moves out|moved in|moves in|broke up|broke it off|breaks up|split up|quit|quits|no longer|is over|was over|stopped|dropped|cut off)\b/i;
 const THING_STOP = new Set(['same', 'other', 'first', 'last', 'next', 'night', 'morning', 'evening', 'afternoon', 'whole', 'story', 'card', 'rest', 'time', 'thing', 'things', 'truth', 'word', 'words', 'door', 'room', 'phone', 'text', 'texts', 'message', 'answer', 'question', 'point']);
-const TEST_KINDS = new Set(['goals', 'secrets', 'contradictions', 'fears', 'standing', 'ordinary']);
 
 /**
  * The lines the sweep must answer one by one when something ended or changed (in WHAT IS TRUE NOW or a planned
@@ -1294,13 +1296,15 @@ const TEST_KINDS = new Set(['goals', 'secrets', 'contradictions', 'fears', 'stan
  */
 export function linesToTest(content, { now = [], ops = [], skip = null } = {}) {
     const lines = String(content ?? '').split(/\r?\n/);
-    const changed = [...(now || []), ...(ops || []).filter(o => !o.invalid && o.type !== 'remove').flatMap(o => o.result || [])].filter(t => CHANGE_WORD_RE.test(t));
+    const live = (ops || []).filter(o => !o.invalid);
+    const changed = [...(now || []), ...live.filter(o => o.type !== 'remove').flatMap(o => o.result || [])].filter(t => CHANGE_WORD_RE.test(t));
     if (!changed.length) return [];
     const ranges = sectionRanges(content);
     const kindAt = new Array(lines.length).fill('');
     for (const r of ranges) for (let i = r.start; i < r.end; i++) kindAt[i] = r.kind;
     const rel = ranges.find(r => r.kind === 'relationships');
-    // People: the first word of each RELATIONSHIPS entry's name (headings are in capitals; the text is not).
+    // (0.15.0) Only lines that name what ended: a person in RELATIONSHIPS whose name the change lines give, a
+    // thing they name ("the arrangement", "his penthouse").
     const terms = [];
     if (rel) {
         for (let i = rel.start + 1; i < rel.end; i++) {
@@ -1311,25 +1315,24 @@ export function linesToTest(content, { now = [], ops = [], skip = null } = {}) {
             if (changed.some(t => re.test(t))) terms.push(re);
         }
     }
-    // Things: "the arrangement", "the penthouse".
     const things = new Set();
     for (const t of changed) {
-        for (const m of t.matchAll(/\bthe ([a-z][a-z-]{4,})\b/g)) if (!THING_STOP.has(m[1])) things.add(m[1]);
+        for (const m of t.matchAll(/\b(?:the|his|her|their)\s+([a-z][a-z-]{4,})\b/g)) if (!THING_STOP.has(m[1])) things.add(m[1]);
     }
     for (const w of things) terms.push(new RegExp(`\\b${w}\\b`, 'i'));
+    if (!terms.length) return [];
+    const touched = new Set(live.filter(o => o.type !== 'add').map(o => o.index));
     const of = listBlocks(lines);
     const labels = lineLabels(content);
     const out = [];
     lines.forEach((l, i) => {
-        if (!l.trim() || headingInfo(l) || (skip && skip.has(i))) return;
+        if (!l.trim() || headingInfo(l) || (skip && skip.has(i)) || touched.has(i)) return;
         const kind = kindAt[i];
         if (!kind || kind === 'canon' || kind === 'preamble' || kind === 'history') return; // history records what happened
         if (of[i] >= 0) return; // a Knows or Shared history list, or its heading
         if (dateKey(l, null) || /^\s*[-*•]\s*Shared history\b/i.test(l)) return; // a dated history line, wherever it sits
         if (kind === 'speech' && SAMPLE_LINE_RE.test(l)) return;
-        const named = terms.some(re => re.test(l) || re.test(String(labels[i]).split(' / ')[1] || ''));
-        const field = kind === 'relationships' && ['now', 'wants', 'hides'].includes(fieldLabel(l));
-        if (named || TEST_KINDS.has(kind) || field) out.push({ index: i, label: labels[i], text: l, named });
+        if (terms.some(re => re.test(l))) out.push({ index: i, label: labels[i], text: l, named: true });
     });
     return out;
 }
@@ -1847,6 +1850,22 @@ export function datedPlace(lines, i, newLine, dates) {
 }
 
 // ---------------------------------------------------------------- change lists
+
+/**
+ * Only some lines of the card, numbered as in the whole card (0.15.0): a step sees only the lines it may act on,
+ * with the headings of the sections and entries they sit in.
+ */
+export function numberSome(text, keep) {
+    const lines = String(text ?? '').split(/\r?\n/);
+    const heads = new Set();
+    for (const r of sectionRanges(text)) if ([...keep].some(i => i > r.start && i < r.end)) heads.add(r.start);
+    const labels = lineLabels(text);
+    lines.forEach((l, i) => {
+        if (!headingInfo(l)) return;
+        for (let k = i + 1; k < lines.length && !headingInfo(lines[k]); k++) if (keep.has(k) && labels[k] === labels[i + 1]) { heads.add(i); break; }
+    });
+    return lines.map((l, i) => (keep.has(i) || heads.has(i) ? `${i + 1}| ${l}` : null)).filter(x => x !== null).join('\n');
+}
 
 /** The card with every line numbered from 1, the way the model sees it: "57| - Now: ...". */
 export function numberCard(text) {
@@ -2459,7 +2478,7 @@ export function normalizeLogLines(lines, dates = null) {
 export const KIND_WORD = { lost: 'LOST', unsupported: 'UNSUPPORTED', wrong: 'WRONG', twice: 'TWICE', passing: 'PASSING', placement: 'COULD NOT BE PLACED', rule: 'BREAKS A RULE' };
 const KIND_ALIASES = { lost: 'lost', missing: 'lost', dropped: 'lost', unsupported: 'unsupported', invented: 'unsupported', added: 'unsupported', inferred: 'unsupported', wrong: 'wrong', contradiction: 'wrong', contradicts: 'wrong', twice: 'twice', repeat: 'twice', repeats: 'twice', duplicate: 'twice', passing: 'passing', temporary: 'passing' };
 
-export function opsCheckSystemPrompt(userName, { stale = true } = {}) {
+export function opsCheckSystemPrompt(userName, { stale = true, notebook = stale } = {}) {
     const u = userName || 'the player character';
     return `You check proposed changes to a character card for a long-running roleplay. You don't write changes; you only report problems. You get the card with numbered lines, the log of what happened that the changes were written from (and the game's NOTEBOOK lines and tracker rows, if any), and the list of changes. The NOTEBOOK is a source just like the log: a change that puts a notebook line on the card, also an older one the log doesn't cover, is supported.
 
@@ -2472,14 +2491,14 @@ Compare each change with the log and with the rest of the card:
 ${stale ? `
 Then read every line of the card, in every section, against the log and list the lines the log shows are no longer true and that none of the changes fix: where they live and with whom, what they are leaving, a rule already broken, a belief the story disproved, a goal finished or dropped, wanting to keep something they are leaving, a fear of losing what they already gave up, a trait or habit they have now acted against for good. When where they live or who they are with has changed, that includes lines in any section or relationship entry that still assume the old home or relationship, and Knows items a later scene shows the opposite of. Only lines the log clearly contradicts.
 ` : ''}
-${stale ? `If NOTEBOOK lines are given, check each line that names this character as telling, being told, seeing, overhearing, finding out or knowing something: if the card, with the changes, doesn't hold what it says (in KNOWLEDGE, SECRETS, or the entry for the person it is about; what ${u} told them in the Knows list of the entry for ${u}), report it. A line that only mentions this character as what others talk about is not theirs to hold.
+${notebook ? `If NOTEBOOK lines are given, check each line that names this character as telling, being told, seeing, overhearing, finding out or knowing something: if the card, with the changes, doesn't hold what it says (in KNOWLEDGE, SECRETS, or the entry for the person it is about; what ${u} told them in the Knows list of the entry for ${u}), report it. A line that only mentions this character as what others talk about is not theirs to hold.
 ` : ''}
 Quote words exactly. One tag per problem:
 <problem change="3" kind="lost">the words, then -> what is wrong</problem>${stale ? `
-<stale line="19">the words that are no longer true -> what the log shows now, with the date</stale>
+<stale line="19">the words that are no longer true -> what the log shows now, with the date</stale>` : ''}${notebook ? `
 <missing>the notebook line, as it reads</missing>` : ''}
 kind is one of: lost, unsupported, wrong, twice, passing.
-If there are no problems${stale ? ' and no stale lines' : ''}, reply with exactly: <ok/>`;
+If there are no problems${stale ? ' and no stale lines' : ''}${notebook ? ' and no missing notebook lines' : ''}, reply with exactly: <ok/>`;
 }
 
 export function opsCheckUserPrompt({ card, title, ops, log, trackers = '', only = null, notebook = [], related = null }) {
