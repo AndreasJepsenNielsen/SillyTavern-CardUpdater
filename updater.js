@@ -498,10 +498,10 @@ FORMAT
 One line per event, starting with "- ", oldest first:
 - [story date as the story writes it, or "undated"]: what happened. Present: who was there. (#message number: "words from that message")
 The date only, without the clock time.
-Plain words, events not interpretation. Keep each line short.
+Plain words, events not interpretation. Keep each line short. For a text, a note or a screen, say who read it; being in the room is not reading it.
 - End every line with the message it comes from, as the story part numbers it, and a few words from that message that show what the line says, copied letter for letter in quotes: (#412: "she sets the key on the counter"). From two messages: (#412: "…", #415: "…"). The card only takes a line whose quoted words are in the message it names; code checks every one. A line taken from a summary, which has no numbers, ends "(summary)", and can't go on the card.
 - Words someone said go in quotes exactly as the message has them, never reworded inside the quotes. What ${u} said is logged as his words, in quotes, not as what they mean. An order or a remark about the conversation ("leave her out of this") is not a fact about the person it names.
-- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them.
+- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them. An order for that moment (come over, explain it to me) is not a stance: log it as a plain line.
 - Log what was said and done. A guess or a suspicion is logged as the character's own ("she wonders what he saw"), never as what happened; a joke is logged as a joke, with who said it.
 - A plan or an arrangement for later is logged as a plan ("set dinner for Tuesday 3 June"), never as if it happened. Only a later scene that shows it happen gets its own line.
 - Several messages sent in one go are one text: one line per occasion, not per bubble.
@@ -546,6 +546,71 @@ export function quotesIn(text) {
 
 const LOG_MARK_RE = /\[(?:quote not found|no source|no quote)\]/;
 
+/** Word-level edit distance, giving up past `limit`. */
+function wordDistance(a, b, limit) {
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+        const cur = [i];
+        let low = i;
+        for (let j = 1; j <= b.length; j++) {
+            cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+            if (cur[j] < low) low = cur[j];
+        }
+        if (low > limit) return limit + 1;
+        prev = cur;
+    }
+    return prev[b.length];
+}
+
+/**
+ * (0.15.4) The chat's own words for a quote the log got a word or two wrong ("when you get mine" for "when I get
+ * mine"): the closest run of words in one of the texts, at most one word in five different, with the same first and
+ * last word. A quote that narration splits in the chat is mended sentence by sentence; the result is then several
+ * quotes. Returns the mended pieces, or null when a piece has no close match.
+ */
+export function mendQuote(quote, texts) {
+    const toks = t => [...String(t ?? '').matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)].map(m => ({ w: m[0].toLowerCase().replace(/['’]/g, ''), at: m.index, end: m.index + m[0].length }));
+    const pool = (texts || []).filter(Boolean).map(t => ({ text: String(t), tw: toks(t) }));
+    const closest = (q) => {
+        const qw = toks(q).map(t => t.w);
+        if (qw.length < 4) return null;
+        const limit = Math.max(1, Math.floor(qw.length / 5));
+        let best = null;
+        for (const { text, tw } of pool) {
+            for (let len = qw.length - limit; len <= qw.length + limit; len++) {
+                if (len < 1) continue;
+                for (let s = 0; s + len <= tw.length; s++) {
+                    if (tw[s].w !== qw[0] || tw[s + len - 1].w !== qw[qw.length - 1]) continue;
+                    const d = wordDistance(qw, tw.slice(s, s + len).map(t => t.w), limit);
+                    if (d <= limit && (!best || d < best.d)) best = { d, text: text.slice(tw[s].at, tw[s + len - 1].end) };
+                }
+            }
+        }
+        return best ? best.text : null;
+    };
+    const whole = closest(quote);
+    if (whole) return [whole];
+    const pieces = String(quote).split(/(?<=[.!?…])\s+/).map(p => p.trim()).filter(Boolean);
+    if (pieces.length < 2) return null;
+    const out = [];
+    for (const p of pieces) {
+        if (pool.some(x => quoteInText(p, x.text))) { out.push(p); continue; }
+        const m = closest(p);
+        if (!m) return null;
+        out.push(m);
+    }
+    return out;
+}
+
+/** A log line with one quote swapped for the mended pieces, each in the line's own quote marks. */
+function swapQuote(line, quote, pieces) {
+    const at = line.indexOf(quote);
+    if (at < 0) return line;
+    const open = /["“]/.test(line[at - 1] || '') ? line[at - 1] : '"';
+    const close = /["”]/.test(line[at + quote.length] || '') ? line[at + quote.length] : '"';
+    return line.slice(0, at) + pieces.join(`${close} … ${open}`) + line.slice(at + quote.length);
+}
+
 /**
  * Checks each log line against the story part it was written from: a line with no message number and no
  * "(summary)" gets " [no source]"; a quote that isn't in that part gets " [quote not found]". Later steps see the marks.
@@ -568,7 +633,16 @@ export function checkLogLines(lines, items, chat = null) {
         let out = line;
         const nums = logLineMessages(line);
         if (!nums.length && !/#\d+/.test(line) && !/\(summary\)/i.test(line)) out += ' [no source]';
-        const body = line.replace(/^-\s*[^:\n]{0,80}:\s*/, '');
+        // (0.15.4) A quote a word or two off the chat (a pronoun turned round) is put back in the chat's words.
+        const texts = () => nums.length
+            ? [...new Set(nums.flatMap(n => [n - 1, n, n + 1]))].map(k => (msgs ? (k >= 0 && k < msgs.length ? keptText(msgs[k]) : '') : (byMsg.get(k) || '')))
+            : [all];
+        for (const q of quotesIn(out.replace(/^-\s*[^:\n]{0,80}:\s*/, ''))) {
+            if (findLoose(all, q) || inMsg(q, nums)) continue;
+            const mended = mendQuote(q, texts());
+            if (mended) out = swapQuote(out, q, mended);
+        }
+        const body = out.replace(/^-\s*[^:\n]{0,80}:\s*/, '');
         const qs = quotesIn(body);
         if (qs.some(q => !findLoose(all, q) && !inMsg(q, nums))) out += ' [quote not found]';
         // A line that names messages must quote one of them: the quote is what ties it to the chat.
@@ -661,7 +735,7 @@ const CHECKS = `NAMES AND CONTRADICTIONS
 
 const KEEP_IT_SHORT = `KEEP IT SHORT AND PLAIN
 The roleplay model reads the whole card on every turn, so every line costs on every reply, and it copies the way the card is written.
-- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line keeps the beat that changed where the two stand and the words that changed it, quoted, in one or two sentences; the other beats are left out. Don't count or trim lines: one scene, one line.
+- Shared history: one line per scene (a text exchange is a scene, a visit is a scene), however many beats it had. The line holds one beat: the one that changed where the two stand, with the words that changed it, quoted, in one sentence. Every other beat is left out, however big; a stance from the scene is in Knows. Pick the beat, then write the line once. Don't count or trim lines: one scene, one line.
 - The date is enough. Leave out clock times unless the time itself matters (a deadline, a near miss).
 - Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no phrase that only makes sense if you remember the scene.
 - Write like the rest of the card: flat facts. No literary turns, no lines that land, no summing up, no clothes, rooms, weather or other colour.
@@ -722,7 +796,7 @@ ${KEEP_IT_SHORT}
 ${CHECKS}
 
 HOW TO WRITE A CHANGE
-- In <source>, name the log lines the change rests on by their numbers (L12, L15), then write the line from them and nothing else. A log line is a source as a whole: code checks its quote against the chat, so you don't. A line marked [quote not found], [no quote] or [no source], or one from a summary, is not a source.
+- In <source>, name the log lines the change rests on by their numbers (L12, L15), then write the line from them and nothing else. A log line is a source as a whole: code checks its quote against the chat, and every quote you write, so you don't: copy quotes from the log line as they stand. A line marked [quote not found], [no quote] or [no source], or one from a summary, is not a source.
 - A change only rewrites the lines it names. Every other line of the card stays exactly as it is.
 - A Knows line about ${u} that comes from his words quotes his words, and says what his words say: no more, and nothing else.
 - A behaviour line (Speech, Wants, PERSONALITY, SMALL HABITS, INTIMACY, ORDINARY DAY) needs log lines from two different days in its source, or the character's own words saying it is theirs ("I always…", "I want…", "that's how I am").
@@ -731,13 +805,13 @@ HOW TO WRITE A CHANGE
 - Every fact you write must agree with your other changes and with the rest of the card.
 - To change a short line as a whole: give the whole line as it should read in <new>, without <find>. Keep every clause of the old line that the story hasn't contradicted word for word, punctuation included; change only the words that are no longer true.
 - A line that lists what someone wants, likes, fears, knows or hides grows: add the new part and keep the earlier parts that still hold. Replace a part only when the log shows it ended, and say so in the reason.
-- To add a line: say which existing line it goes after, and write it with the same leading spaces, bullet and field label as the lines around it. Code puts dated lines in date order.
+- To add a line: say which existing line it goes after, and write it with the same leading spaces, bullet and field label as the lines around it. Code puts dated lines in date order, and lines of the same day in the order you write them.
 - Remove a line, or words from a line, only when the log shows they are no longer true or the card already says them elsewhere. A removal's <source> is the number of the log line that shows it is no longer true (L12), or "line N" for the line that already says it.
 - Never write line numbers into the text.
 - KNOWLEDGE lines use: "Knows X. Learned it from Y on [date]." / "Believes Z. Z is false." / "Suspects W, no confirmation."
 - RELATIONSHIPS: one entry per person, as things stand now. If two people have stopped speaking or got together, the entry's Now line says what the character does now.
 - Now, Wants, Hides and Speech lines say how things stand today, in two to five plain sentences. To change one, rewrite the whole line from how the newest scene ended: never add a clause to the end, never chain dates ("since Day 6 …; since Day 7 …"). What happened, and when, goes in Shared history.
-- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue. A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes, as an item like: "his words" (him, [date]). One line he said per item, and nothing in the item but his words and the date: no reading of what he meant. Shared history doesn't repeat a stance; it lives in Knows only.
+- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue. A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes, as an item like: "his words" (him, [date]). Each line he said is its own item, even two from the same moment: two lines, two items. Nothing in an item but his words and the date: no reading of what he meant. Shared history doesn't repeat a stance; it lives in Knows only.
 - A list in a relationship entry (Knows, Shared history) has its label once, as a heading line, and its items under it as plain lines indented like the Shared history lines ("  - his mother killed herself."). When the entry has no Knows section yet, create the heading line "- Knows:" the first time, with each item under it. Never repeat the label on every line. New items go after the last line of that block, all in one change.
 - NOTEBOOK lines (when given) are the game's record of what people saw, heard, found out, know and told. The game deletes them once the card is updated, so every line that names this character as telling, being told, seeing, overhearing, finding out or knowing something, and that the card doesn't hold yet, becomes a change:
   - what ${u} told them: the Knows list of their entry for ${u}; where ${u} stands with them and the terms he set: the Knows list;
@@ -784,7 +858,7 @@ ${now ? `First, at most five short lines of what ended or changed for good, as o
 </now>
 Then go` : 'Go'} through the log once, in order. This step only puts the log's new facts on the card; whether the lines already on it still hold is tested by another step. For each log line, decide whether it puts a lasting fact on the card, and if it does, write that change block right away, in this form:
 ${CHANGE_FORMAT}
-Don't plan the changes first and write them after, and don't go back over a log line you have answered. Code puts additions in date order. Change lines in the card you are given; never change CANON POINT, the lines above the first section, or a quoted sample line. Most log lines change nothing on the card: note "no change" and go on. If nothing in the log changes these lines, return only <none/>.
+Don't plan the changes first and write them after, and don't go back over a log line you have answered. Code puts additions in date order, and lines of the same day in the order you write them. Change lines in the card you are given; never change CANON POINT, the lines above the first section, or a quoted sample line. Most log lines change nothing on the card: note "no change" and go on. If nothing in the log changes these lines, return only <none/>.
 At the very end, on its own line, write the newest story date in the log: <storydate>...</storydate>`;
 }
 
