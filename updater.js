@@ -633,7 +633,7 @@ Each fact lives in one section, its home. Write a new fact in its home only, and
 - A Knows line, and KNOWLEDGE, holds only what this character found out. What they told someone else is an event: Shared history, or nowhere.
 - What they fear or resent: the fear section, not PERSONALITY.
 - Where they stand in a group: STANDING.
-- Where things stand now (who they live with, work for, are with): IDENTITY, or the Now line of that person's entry.
+- Where things stand now (who they live with, work for, are with): IDENTITY, or the Now line of that person's entry, in a few words, without the date or how it happened. The event, dated, goes in HISTORY or that person's Shared history.
 - A number (money, a count, an age, a distance) for one thing lives on one line. Other lines name the thing without the figure. Two lines never give different figures for the same thing.
 - Never add a line the card already says somewhere else. A different angle is not a repeat: one entry says what happened between those two, SECRETS says who it is hidden from, another person's entry says how it touched them. The same fact told the same way twice is a repeat.`;
 }
@@ -691,8 +691,11 @@ export function storyDaysNote(dates) {
 }
 
 /** The rules for writing changes, shared by the update step and the fix step. */
-function updateRules(u, { portrait = false } = {}) {
+function updateRules(u, { portrait = false, stale = true } = {}) {
     void portrait; // (0.15.0) lines another step writes are left out of the card, not ruled out here
+    const untrue = stale
+        ? `- A line the new fact makes untrue (the old home, an arrangement that ended, a rule now broken): cut the clause that is no longer true, or put it in the past tense. Never restate the event in that line; the event lives only in its Shared history line.`
+        : `- When a new fact's home already has a line about it, change that line instead of adding one. Other lines that still assume the old situation are fixed by another step; don't look for them.`;
     return `WHAT TO CHANGE
 - Only what will still be true weeks of story time from now: who they are with and on what terms, where they live and work, what they now know, secrets that came out, goals reached or dropped, people who came into or left their life, lasting changes to how they look.
 - Never write a passing state into the card: mood, where they are right now, what they are doing that day, injuries that heal within days, plans for the day. The game tracks those itself.
@@ -701,7 +704,7 @@ function updateRules(u, { portrait = false } = {}) {
 - Use only facts the log or the card states. Add no causes, reasons, motives, feelings or details the log doesn't give (why someone came, what they had just finished, that something was unannounced). Check every fact you write against the rest of the card too: if the card says something happened before, don't write that it never did.
 - What a character thinks, guesses, suspects or jokes is not a fact. A suspicion goes in as one ("Suspects W, no confirmation", or a question in their own words: "wants to know where he was that night"), never as an event no scene showed ("what he saw there that night"). A joke or a nickname said once is that day's words, not a fact or a habit. Every new trait or behaviour line needs a log line that shows it; quote that line in the source.
 - Count by occasion, never by message bubble: texts sent together are one text. Write what was done and when ("texted him on Day 32 and Day 33"), never a running count or a verdict ("five times", "has not stopped since").
-- A line the new fact makes untrue (the old home, an arrangement that ended, a rule now broken): cut the clause that is no longer true, or put it in the past tense. Never restate the event in that line; the event lives only in its Shared history line.
+${untrue}
 - When you are unsure whether a fact holds, or whether a line needs a change, leave the line as it is and go on. Don't argue it.
 - The latest word wins. Within one scene a later order, promise or answer replaces an earlier one on the same matter, and an order or rule given for one moment or one scene (no talking during sex, eyes on the road) is not a lasting rule unless the speaker says it is (always, every time, from now on) or later scenes keep it up. A log line marked Lasting can be wrong about this: check it against the log lines after it from the same scene.
 - When an event shows a lasting change in how they talk, cope or behave with one person, it goes in that person's entry: its Now and Speech lines say how they are with that person now. A general line (in PERSONALITY, SPEECH AND VOICE, SMALL HABITS, COPING, LIKES or FEARS) that it contradicts gets a sentence of its own about that person ("With ${u} she cries in front of him."), replacing any earlier words about them in that line. Never join it onto another sentence with a comma or a semicolon. When the change is with everyone, change the general line itself.
@@ -772,7 +775,7 @@ export function systemPrompt(userName, { portrait = false, now = true } = {}) {
 
 You don't rewrite the card. You return a short list of changes to single lines. Every line you don't name stays exactly as it is.
 
-${updateRules(u, { portrait })}
+${updateRules(u, { portrait, stale: false })}
 
 WHAT TO RETURN
 ${now ? `First, at most five short lines of what ended or changed for good, as of the newest date in the log: where they live and with whom, who they are with and on what terms, what they left or ended. Code uses these to find the lines that rested on what ended.
