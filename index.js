@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.8'; // keep in step with manifest.json
+const VERSION = '0.15.9'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request

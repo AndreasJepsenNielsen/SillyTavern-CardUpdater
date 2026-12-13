@@ -1563,7 +1563,7 @@ SAY WHO THEY ARE, NOT WHICH WORDS WERE USED
 - Describe what will show in an ordinary scene with ${u}: what they do when he comes in, what they talk about, how they touch him, what they do when he is funny, cruel or quiet.
 
 THE ENTRY'S FIELD LINES
-- Each is a description of how things stand now, in two to five plain sentences. Now: where they stand with ${u} and what the character does with him now. Wants: what they want from him now. Hides: what they hide from him now (drop anything he has since been told). Speech: how they talk to him now (the voice, how much, who leads, in front of other people). Any other field keeps its own job.
+- Each is a description of how things stand now, in two to five plain sentences. Now: where they stand with ${u} and what the character does with him now; what they are waiting for from him is Wants', not Now's. Wants: what they want from him now. Hides: what they hide from him now (drop anything he has since been told). Speech: how they talk to him now (the voice, how much, who leads, in front of other people). Any other field keeps its own job.
 - Rewrite the whole line. Keep what still holds from the old line, in its own words, drop what has ended, and leave out what happened when (that is Shared history's job). Now carries no date, even when the old Now line has them: drop them. In the other fields, a date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
 - Keep the line's bullet and label exactly as they are.
 - Each thing is said once. Now, Wants, Hides and Speech don't repeat each other, Shared history, INTIMACY or SOCIAL WORLD.
@@ -1575,7 +1575,7 @@ A LINE IN ANOTHER SECTION
 - A line that is right as it is: leave it out of your reply.
 
 ALWAYS
-- Write the <source> first: one line per scene the line rests on, its [#number] and a few of its words in quotes, copied letter for letter (six to twelve words, enough to find it), never the whole scene line. Code checks the words against the chat. Then write the line from those scenes and nothing else.
+- Write the <source> first: one line per scene the line rests on, its [#number] and a few of its words in quotes, copied letter for letter (six to twelve words, enough to find it), never the whole scene line. Code checks the words against the chat, so don't check them again. Then write the line from those scenes and nothing else.
 - A Speech, Wants, PERSONALITY or INTIMACY line needs scenes from two different days in its source, or the character's own words saying it is theirs ("I always…", "I want…", "that's how I am"). What happened once is Shared history's. This is for what the line newly says: words kept from the old line, or only put in the past tense, need no new source.
 - Facts only from the scenes, the log, the card and, for a canon character's earlier self, the source. No motives or feelings nobody shows.
 - Plain words in the card's own flat style: no literary turns, no lines that land. Body parts by their plain word.
