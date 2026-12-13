@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.4'; // keep in step with manifest.json
+const VERSION = '0.15.5'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -808,14 +808,26 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         return 'rest';
     };
     const groups = { persona: new Set(), others: new Set(), rest: new Set() };
-    for (const r of ranges) for (let i = r.start + 1; i < r.end; i++) if (contentLines[i].trim() && !owned.has(i)) groups[groupOf(i)].add(i);
     const u = c.name1 || 'the player character';
     const entryNames = [];
     if (relRange) for (let i = relRange.start + 1; i < relRange.end; i++) { const h = headingInfo(contentLines[i]); if (h && String(h.core).trim()) entryNames.push(String(h.core).trim()); }
+    // (0.15.5) Outside RELATIONSHIPS, a line that names someone with an entry is left out of the update: new events
+    // with them go in their entry, and whether the line still holds is the stale-line step's test. HISTORY stays.
+    const nameRes = [...new Set(entryNames.map(n => n.split(/[\s(,]+/)[0]).filter(f => f && f.length >= 2))]
+        .map(f => new RegExp(`(^|[^\\p{L}])${f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu'));
+    const historyAt = new Set();
+    for (const r of ranges) if (r.kind === 'history') for (let i = r.start; i < r.end; i++) historyAt.add(i);
+    const namesEntry = (i) => !historyAt.has(i) && !headingInfo(contentLines[i]) && nameRes.some(re => re.test(contentLines[i]));
+    for (const r of ranges) for (let i = r.start + 1; i < r.end; i++) {
+        if (!contentLines[i].trim() || owned.has(i)) continue;
+        const g = groupOf(i);
+        if (g === 'rest' && namesEntry(i)) continue;
+        groups[g].add(i);
+    }
     const scopeText = {
         persona: `THIS CALL COVERS the entry for ${u} only. Other calls update the rest of the card at the same time: put a fact here only if it belongs in this entry.${portraitOn ? ` The card shows only the lines this call changes: the entry's Knows and Shared history lists and the lines around them. Its Now, Wants, Hides and Speech lines are rewritten by another step, so they are not shown; the gaps in the line numbers are those lines.` : ''}`,
         others: `THIS CALL COVERS the RELATIONSHIPS entries shown, by name, and nothing else. The entry for ${u} is updated by another call at the same time: scenes with ${u} and what she learned about him go there, not here. Here, put only what concerns the people of these entries.`,
-        rest: `THIS CALL COVERS the sections shown (everything outside RELATIONSHIPS). Other calls update the relationship entries at the same time. These people have an entry there: ${[...new Set([...entryNames])].join(', ')}. An event with one of them goes in their entry, not in HISTORY, so leave it to the other calls; put a fact here only if it belongs in one of these sections.`,
+        rest: `THIS CALL COVERS the sections shown (everything outside RELATIONSHIPS). Other calls update the relationship entries at the same time. These people have an entry there: ${[...new Set([...entryNames])].join(', ')}. An event with one of them goes in their entry, not in HISTORY, so leave it to the other calls; put a fact here only if it belongs in one of these sections. Lines that name these people are not shown (the gaps in the line numbers): another step tests them against the new facts.`,
     };
     // Only one call lists what ended (WHAT IS TRUE NOW): the one for the sections where a home or an arrangement lives.
     const nowFrom = ['rest', 'others', 'persona'].find(n => groups[n].size);
