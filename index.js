@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.11'; // keep in step with manifest.json
+const VERSION = '0.15.12'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -824,13 +824,26 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         if (g === 'rest' && namesEntry(i)) continue;
         groups[g].add(i);
     }
+    // (0.15.12) The Shared history list of the entry for the player character goes to a call of its own: the
+    // heading and the lines indented under it.
+    groups.history = new Set();
+    const indentOf = (l) => (String(l).match(/^\s*/) || [''])[0].length;
+    const shAt = [...groups.persona].sort((a, b) => a - b).find(i => /^\s*(?:[-*•]\s*)?Shared history\b/i.test(contentLines[i]));
+    if (shAt !== undefined) {
+        const base = indentOf(contentLines[shAt]);
+        for (let i = shAt; i < contentLines.length; i++) {
+            if (i > shAt && contentLines[i].trim() && indentOf(contentLines[i]) <= base) break;
+            if (groups.persona.has(i)) { groups.persona.delete(i); groups.history.add(i); }
+        }
+    }
     const scopeText = {
-        persona: `THIS CALL COVERS the entry for ${u} only. Other calls update the rest of the card at the same time: put a fact here only if it belongs in this entry.${portraitOn ? ` The card shows only the lines this call changes: the entry's Knows and Shared history lists and the lines around them. Its Now, Wants, Hides and Speech lines are rewritten by another step, so they are not shown; the gaps in the line numbers are those lines.` : ''}`,
+        persona: `THIS CALL COVERS the entry for ${u}, except its Shared history list. Other calls update the rest of the card at the same time: put a fact here only if it belongs in this entry.${groups.history.size ? ` Its Shared history list (one line per scene between them) is updated by another call at the same time: here, only what this character learned about ${u}, and his stances and terms in his words.` : ''}${portraitOn ? ` The card shows only the lines this call changes. The entry's Now, Wants, Hides and Speech lines are rewritten by another step, so they are not shown; the gaps in the line numbers are those lines.` : ''}`,
+        history: `THIS CALL COVERS the Shared history list of the entry for ${u} only: one line per scene between them. The rest of that entry, its Knows list included (what this character learned about ${u}, and his stances in his words), is updated by another call at the same time: a stance or a fact about him goes there, not here.`,
         others: `THIS CALL COVERS the RELATIONSHIPS entries shown, by name, and nothing else. The entry for ${u} is updated by another call at the same time: scenes with ${u} and what she learned about him go there, not here. Here, put only what concerns the people of these entries.`,
         rest: `THIS CALL COVERS the sections shown (everything outside RELATIONSHIPS). Other calls update the relationship entries at the same time. These people have an entry there: ${[...new Set([...entryNames])].join(', ')}. An event with one of them goes in their entry, not in HISTORY, so leave it to the other calls; put a fact here only if it belongs in one of these sections. Lines that name these people are not shown (the gaps in the line numbers): another step tests them against the new facts.`,
     };
     // Only one call lists what ended (WHAT IS TRUE NOW): the one for the sections where a home or an arrangement lives.
-    const nowFrom = ['rest', 'others', 'persona'].find(n => groups[n].size);
+    const nowFrom = ['rest', 'others', 'persona', 'history'].find(n => groups[n].size);
     const asks = Object.entries(groups).filter(([, set]) => set.size).map(([name, set]) => ({ name, set }));
     // (0.15.2) Each call is told only its own sections: the persona's entry, the other entries by name, or the
     // sections outside RELATIONSHIPS.
@@ -840,7 +853,8 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     };
     const otherNames = [...groups.others].filter(i => headingInfo(contentLines[i])).map(i => String(headingInfo(contentLines[i]).core).trim()).filter(Boolean);
     const sectionsFor = {
-        persona: [`the entry for ${c.name1 || 'the player character'} (${span(groups.persona)})`],
+        persona: [`the entry for ${c.name1 || 'the player character'}${groups.history.size ? ', without its Shared history' : ''} (${span(groups.persona)})`],
+        history: [`the Shared history list of the entry for ${c.name1 || 'the player character'} (${span(groups.history)})`],
         others: [`the RELATIONSHIPS entries ${otherNames.join(', ') || 'shown'} (${span(groups.others)})`],
         rest: job.sections.filter(t => !/^RELATIONSHIPS\b/i.test(t)),
     };
@@ -855,7 +869,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             signal,
             reasoning: s.updateThinking,
             model: s.updateModel,
-            step: 'update', stepLabel: `update (${a.name === 'persona' ? `entry for ${u}` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, calls,
+            step: 'update', stepLabel: `update (${a.name === 'persona' ? `entry for ${u}` : a.name === 'history' ? `${u}'s Shared history` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, calls,
             onProgress: progress('updating the card'),
         })));
     } catch (err) {
@@ -874,7 +888,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     // reading, for finding quotes in the newest messages first.
     job.src = { log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
-    const raws = asks.map((a, k) => [`Update reply (${a.name === 'persona' ? `entry for ${u}` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, replies[k]]);
+    const raws = asks.map((a, k) => [`Update reply (${a.name === 'persona' ? `entry for ${u}` : a.name === 'history' ? `${u}'s Shared history` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, replies[k]]);
 
     // Steps 2b and 2c go out side by side (0.14.0): both work from the update's changes.
     const settle = p => p.then(r => ({ r }), e => ({ e }));

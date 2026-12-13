@@ -856,7 +856,7 @@ ${now ? `First, at most five short lines of what ended or changed for good, as o
 <now>
 - one fact per line
 </now>
-Then go` : 'Go'} through the log once, in order. This step only puts the log's new facts on the card; whether the lines already on it still hold is tested by another step. For each log line, decide whether it puts a lasting fact on the card, and if it does, write that change block right away, in this form:
+Then go` : 'Go'} through the log once, in order. This step only puts the log's new facts on the card; whether the lines already on it still hold is tested by another step. The log can begin on the day the card was last updated, so its first lines may already be on the card: where the card has a line for that scene, leave it as it is. For each log line, decide whether it puts a lasting fact on the card, and if it does, write that change block right away, in this form:
 ${CHANGE_FORMAT}
 Don't plan the changes first and write them after, and don't go back over a log line you have answered. Code puts additions in date order, and lines of the same day in the order you write them. Change lines in the card you are given; never change CANON POINT, the lines above the first section, or a quoted sample line. Most log lines change nothing on the card: note "no change" and go on. If nothing in the log changes these lines, return only <none/>.
 At the very end, on its own line, write the newest story date in the log: <storydate>...</storydate>`;
