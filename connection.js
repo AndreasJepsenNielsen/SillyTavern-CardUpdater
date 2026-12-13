@@ -22,10 +22,12 @@ export function isLocalUrl(url) {
 
 /** An error with the end of the model's thinking attached, so the window can show what it was doing. */
 export class ModelError extends Error {
-    constructor(message, { reasoningTail = '', retryable = false } = {}) {
+    constructor(message, { reasoningTail = '', retryable = false, kind = '' } = {}) {
         super(message);
         this.reasoningTail = reasoningTail;
         this.retryable = retryable;
+        // 'length' (cut off at max tokens), 'loop' (stopped repeating itself), 'empty'
+        this.kind = kind;
     }
 }
 
@@ -59,6 +61,8 @@ export async function readStream(response, onProgress) {
     let reasoning = '';
     let reasoningChars = 0;
     let finishReason = '';
+    let usage = null;
+    let provider = '';
     let buffer = '';
     let nextCheck = 6000;
     try {
@@ -76,6 +80,8 @@ export async function readStream(response, onProgress) {
                 try {
                     const parsed = JSON.parse(data);
                     if (parsed.error) throw new Error(parsed.error.message || JSON.stringify(parsed.error));
+                    if (parsed.usage) usage = parsed.usage;
+                    if (parsed.provider) provider = String(parsed.provider);
                     const choice = parsed.choices?.[0] || {};
                     if (choice.finish_reason) finishReason = String(choice.finish_reason);
                     const delta = choice.delta || {};
@@ -94,7 +100,7 @@ export async function readStream(response, onProgress) {
                     nextCheck += 3000;
                     if (isLooping(reasoning) || isLooping(content)) {
                         reader.cancel().catch(() => {});
-                        throw new ModelError(`The model got stuck repeating itself after ${reasoningChars.toLocaleString()} characters of thinking, so it was stopped.`, { reasoningTail: reasoning.slice(-3000), retryable: true });
+                        throw new ModelError(`The model got stuck repeating itself after ${reasoningChars.toLocaleString()} characters of thinking, so it was stopped.`, { reasoningTail: reasoning.slice(-3000), retryable: true, kind: 'loop' });
                     }
                 }
             }
@@ -104,7 +110,7 @@ export async function readStream(response, onProgress) {
             reader.releaseLock();
         } catch { /* already cancelled */ }
     }
-    return { content, reasoningChars, reasoningTail: reasoning.slice(-3000), finishReason };
+    return { content, reasoningChars, reasoningTail: reasoning.slice(-3000), finishReason, usage, provider };
 }
 
 /** Thinking levels the settings offer. Thinking is never turned off: the level only sets the effort. */
@@ -269,7 +275,7 @@ export function mergeBody(body, extra) {
     return body;
 }
 
-async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reasoning, model } = {}) {
+async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reasoning, model, onMeta } = {}) {
     const endpoint = completionsUrl(s.apiUrl);
     if (!endpoint) throw new Error('Set the endpoint URL in Card Updater settings.');
     const modelName = String(model || s.apiModel || '').trim();
@@ -285,6 +291,11 @@ async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reas
     body.reasoning = reasoningField(reasoning);
     const limit = Number(maxTokens ?? s.maxTokens) || 0;
     if (limit > 0) body.max_tokens = limit;
+    // OpenRouter (0.14.0): the fastest provider first unless turned off, and the token counts back for the run report.
+    if (/openrouter\.ai/i.test(endpoint)) {
+        if (s.fastestProvider !== false) body.provider = { sort: 'throughput' };
+        body.usage = { include: true };
+    }
     const extra = parseBodyParams(s.bodyParams);
     if (extra.error) throw new Error(extra.error);
     mergeBody(body, extra.value);
@@ -306,15 +317,16 @@ async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reas
         if (response.status === 401) throw new Error('The endpoint answered 401 Unauthorized. Check the API key.');
         throw new Error(`The endpoint answered ${response.status}: ${text.slice(0, 300)}`);
     }
-    const { content, reasoningChars, reasoningTail, finishReason } = await readStream(response, onProgress);
+    const { content, reasoningChars, reasoningTail, finishReason, usage, provider } = await readStream(response, onProgress);
+    if (onMeta) onMeta({ usage, provider, finishReason, reasoningChars, contentChars: content.length });
     if (!content.trim()) {
         if (finishReason === 'length') {
-            throw new ModelError(`The model used all ${limit || 'its'} max tokens thinking (${reasoningChars.toLocaleString()} characters) before writing anything.`, { reasoningTail, retryable: true });
+            throw new ModelError(`The model used all ${limit || 'its'} max tokens thinking (${reasoningChars.toLocaleString()} characters) before writing anything.`, { reasoningTail, retryable: true, kind: 'length' });
         }
-        throw new ModelError(`The model sent back an empty reply${reasoningChars ? ` after ${reasoningChars.toLocaleString()} characters of thinking` : ''}.`, { reasoningTail, retryable: true });
+        throw new ModelError(`The model sent back an empty reply${reasoningChars ? ` after ${reasoningChars.toLocaleString()} characters of thinking` : ''}.`, { reasoningTail, retryable: true, kind: 'empty' });
     }
     if (finishReason === 'length') {
-        throw new ModelError('The reply was cut off at Max tokens before it was finished.', { reasoningTail, retryable: true });
+        throw new ModelError('The reply was cut off at Max tokens before it was finished.', { reasoningTail, retryable: true, kind: 'length' });
     }
     return content;
 }

@@ -453,6 +453,30 @@ export function notebookLines(chat, names) {
     return [];
 }
 
+// ---------------------------------------------------------------- how long each step thinks (0.14.0)
+
+const DECIDES = {
+    log: ['which events of this part go in the log, one line each with its quote', 'every event in the part has its line'],
+    update: ['which lines of the card the log changes, and the change for each', 'each log line has a change or needs none'],
+    sweep: ['for each listed line, whether it still holds', 'every listed line has a change or a <holds>'],
+    portrait: ['how each listed line reads now, from the scenes', 'each listed line is written'],
+    check: ['which of the changes break a rule, each problem named once', 'every change has been read once'],
+    fix: ['for each listed problem, one fix, drop or keep', 'every listed problem has its answer'],
+    coherence: ['which lines of the card clash or don\'t read', 'the card has been read once, top to bottom'],
+    cut: ['which candidates can go', 'every candidate has been looked at once'],
+};
+
+/** The leash on a step's thinking: what it decides, when it's done, and what it leaves to the code. */
+export function thinkingLeash(step) {
+    const d = DECIDES[step];
+    if (!d) return '';
+    return `\n\nHOW LONG TO THINK
+This step decides only ${d[0]}. Go through what you are given once and decide each item once; you are done when ${d[1]}: then write the reply. Don't draft the reply in your thinking, don't go back over what you have decided, and don't check what the code checks after you (quotes against the chat, message numbers, dates, counts, line numbers, the rules it lists). Think a few thousand tokens, not tens of thousands.`;
+}
+
+/** The most tokens a step may use, thinking included (0.14.0). */
+export const STEP_TOKENS = { log: 12000, update: 24000, sweep: 16000, portrait: 16000, check: 12000, fix: 20000, coherence: 10000, cut: 8000 };
+
 // ---------------------------------------------------------------- step 1: the character's log
 
 export function logSystemPrompt(name, userName) {
@@ -566,12 +590,19 @@ export function stanceLines(log) {
  */
 export function missingStances(stances, cardText, personaNames = []) {
     const lines = String(cardText ?? '').split(/\r?\n/);
-    const entry = [...personaEntryLines(cardText, personaNames)].map(i => lines[i]);
-    const text = entry.join('\n');
+    const all = [...personaEntryLines(cardText, personaNames)];
+    // (0.14.0) Only the Knows list counts: his words in Shared history don't hold a stance.
+    const of = listBlocks(lines);
+    const knows = all.filter(i => of[i] >= 0 && of[i] !== i && fieldLabel(lines[of[i]]) === 'knows').map(i => lines[i]);
+    const entry = knows.length ? knows : [];
     return (stances || []).filter((st) => {
-        const body = String(st).replace(STANCE_RE, '');
+        const body = String(st).replace(STANCE_RE, '').replace(/\s*\((?:#\d+[^)]*|summary)\)\s*$/, '');
         const qs = quotesIn(body);
-        if (qs.length) return !qs.some(q => findLoose(text, q));
+        if (qs.length) {
+            // The first thing he said, of four words or more, is in one Knows item as he said it.
+            const main = qs.find(q => q.split(/\s+/).length >= 4) || qs[0];
+            return !entry.some(l => quotesIn(l).some(x => quoteInText(main, x) || (x.split(/\s+/).length >= 4 && quoteInText(x, main))));
+        }
         const w = sigWords(body.replace(/\s*\((?:#\d+[^)]*|summary)\)\s*$/, ''));
         if (!w.size) return false;
         return !entry.some(l => overlap(w, sigWords(l)) / w.size >= 0.6);
@@ -640,7 +671,7 @@ The roleplay model reads the whole card on every turn, so every line costs on ev
 - Only events where this character acted, or that changed what they do, want or know from now on. Leave out what happened to the people around them (someone's car, someone else's news) unless it changed something for this character. A scene that changed nothing for them gets no line.
 - Shared history in a RELATIONSHIPS entry holds the beats later scenes call back to and the ones that changed where the two stand (about five), each its own short dated line. When you add one, remove older lines that nothing later refers to (no later line, scene or field), and say so in the reason; what the character learned from a removed line stays under Knows. One day gets at most two new lines. Each keeps the moment, the words said and what changed between them, in one or two sentences of about 40 words at most, and cuts the rest, even when older lines are longer.
 - A Shared history line records what happened and what was said. How the character took it is left out, or said as that moment's act ("answered flat and set a condition"), never as a manner phrase that reads like a trait ("without performing hurt", "refused to", "never shows", "as always").
-- A history line that records what someone said quotes their key words exactly, from the log. Never reword their reason, and never add to it.
+- A history line that records what someone said quotes their key words exactly, from the log. Never reword their reason, and never add to it: no "saying … that …" in other words.
 - When a new fact replaces an old one, change the old line instead of adding a new one.
 - The exception: the Now, Wants, Hides and Speech lines of the entry for the player character describe how things stand with them in a few plain sentences. Shorten those, but never down to a label.`;
 
@@ -710,7 +741,7 @@ HOW TO WRITE A CHANGE
 - KNOWLEDGE lines use: "Knows X. Learned it from Y on [date]." / "Believes Z. Z is false." / "Suspects W, no confirmation."
 - RELATIONSHIPS: one entry per person, as things stand now. If two people have stopped speaking or got together, the entry's Now line says what the character does now.
 - Now, Wants, Hides and Speech lines say how things stand today, in two to five plain sentences. To change one, rewrite the whole line from how the newest scene ended: never add a clause to the end, never chain dates ("since Day 6 …; since Day 7 …"). What happened, and when, goes in Shared history.
-- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue. A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes, as an item like: "his words" (him, [date]).
+- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue. A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes, as an item like: "his words" (him, [date]). One line he said per item, and nothing in the item but his words and the date: no reading of what he meant.
 - A list in a relationship entry (Knows, Shared history) has its label once, as a heading line, and its items under it as plain lines indented like the Shared history lines ("  - his mother killed herself."). When the entry has no Knows section yet, create the heading line "- Knows:" the first time, with each item under it. Never repeat the label on every line. New items go after the last line of that block, all in one change.
 - NOTEBOOK lines (when given) are the game's record of what people saw, heard, found out, know and told. The game deletes them once the card is updated, so every line that names this character as telling, being told, seeing, overhearing, finding out or knowing something, and that the card doesn't hold yet, becomes a change:
   - what ${u} told them: the Knows list of their entry for ${u}; where ${u} stands with them and the terms he set: the Knows list;
@@ -808,7 +839,7 @@ ${CHANGE_FORMAT.replace(/<change type/g, '<change op="3" type')}
 - <keep op="3"><reason>why the checker is wrong, quoting the log</reason></keep> when the checker is wrong and the change is right as it is.
 For the notebook lines the checker found missing: put them on the card in the places the NOTEBOOK rule above gives them. All the items that go in the same block are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that block, with missing set to all their numbers (<change missing="1,3,4" type="add" after="80">). When the entry for ${u} has no Knows section yet, that change starts with the heading line "- Knows:".
 For each stance under STANCES THE CARD DOESN'T HOLD YET: add it to the Knows list of the entry for ${u}, his words in quotes, with its date. All of them are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that Knows list, with stance set to all their numbers (<change stance="1,2" type="add" after="80">). A stance is never left out.
-For each line under LINES ALREADY ON THE CARD THAT BREAK A RULE: a change without op that fixes what is named, with lint set to the line's number (<change lint="19" type="edit" line="19">), keeping every other word of the line. For a line that says the same thing as another line of its section, keep the event in the first line and say the rest of this one without it, in the past tense where it has ended ("Her terms with him were: …").
+For each line under LINES ALREADY ON THE CARD THAT BREAK A RULE: a change without op that fixes what is named, with lint set to the line's number (<change lint="19" type="edit" line="19">). Change only the words that break the rule: every other word of the line stays exactly as it is (use <find> for the words you change). For a line that says the same thing as another line of its section, keep the event in the first line and say the rest of this one without it, in the past tense where it has ended ("Her terms with him were: …").
 For each line under LINES WRITTEN BEFORE THE CHANGE: rewrite it to how things are now (<change before="19" type="edit" line="19">), or remove it (<change before="19" type="remove" line="19">). Keep it only when a log line from that day or later shows it still holds, by quoting that log line: <holds line="19">the log line, as it reads</holds>.
 For each stale line the checker listed: a change without op that makes the line true again, with stale set to the line's number (<change stale="19" type="edit" line="19">), keeping every part of the line that still holds. Changes outside SECTIONS YOU MAY UPDATE are reviewed by hand. If the checker was wrong about the line, keep it by quoting the log line that shows it still holds: <holds line="19">the log line, as it reads</holds>. A stale line with no change and no <holds> is removed.
 Fix only what the checker found. The changes it didn't flag are kept as they are, so don't repeat them and don't add what they already add.`;
@@ -1321,9 +1352,16 @@ export function changeDayOf({ now = [], ops = [], log = [] } = {}) {
 }
 
 /** Whether a <holds> quote is a log line dated on or after `day` (a line can be kept only by what happened since). */
-export function holdsVerified(quote, log, day) {
+export function holdsVerified(quote, log, day, line = null, ignoreNames = []) {
     const q = String(quote ?? '').trim();
     if (!q) return false;
+    // (0.14.0) The log line must be about the line it keeps: two words of substance in common, names aside.
+    if (line !== null) {
+        const ex = new Set([...DATE_WORDS, ...ignoreNames.flatMap(n => String(n).toLowerCase().split(/\s+/))]);
+        const a = [...sigWords(String(line), ex)].map(w => w.slice(0, 5));
+        const b = new Set([...sigWords(q, ex)].map(w => w.slice(0, 5)));
+        if (a.filter(w => b.has(w)).length < 2) return false;
+    }
     return (log || []).some((l) => {
         const body = sourceBody(l);
         if (!(findLoose(l, q.slice(0, 160)) || (body && findLoose(q, body.slice(0, 160))) || quoteInText(q, l))) return false;
@@ -2381,6 +2419,7 @@ export function describeOp(op) {
         out.push(`REPLACES THE WORDS: "${op.find}"`, `WITH: "${op.text}"`, `NEW LINE: ${(op.result || []).map(l => l.trim()).join('\n')}`);
     } else if (op.type !== 'remove') out.push(`NEW: ${(op.result || []).map(l => l.trim()).join('\n')}`);
     if (op.reason) out.push(`REASON: ${op.reason}`);
+    if (op.restsOnEnded && op.type !== 'remove') out.push('RESTS ON WHAT ENDED: this line was written before something it names ended or changed. Read every clause of the new line against what is true now; a clause that still assumes the old situation is WRONG.');
     return out.join('\n');
 }
 
@@ -3446,6 +3485,34 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
             }
         }
     }
+    // (0.14.0) What someone said goes in their words: Shared history gives no "saying … that …" in other words.
+    if ((op.list === 'shared history' || op.kind === 'history') && op.source !== 'dates') {
+        const newLines = op.result.filter(l => !String(oldText).includes(l.trim()));
+        const said = newLines.find(l => reportedSpeech(l));
+        if (said) problem(`Gives what was said in other words: "${reportedSpeech(said).slice(0, 120)}". Their words go in quotes, as the message has them.`);
+    }
+    // (0.14.0) A Knows item from his words holds his words, quoted, and the date: no reading of ours mixed in,
+    // and one of his lines per item.
+    if (op.list === 'knows' && op.source !== 'dates') {
+        for (const l of op.result) {
+            if (!l.trim() || /:\s*$/.test(l) || String(oldText).includes(l.trim())) continue;
+            const spans = l.match(/["“][^"“”\n]+["”]/g) || [];
+            if (!spans.length) continue;
+            const tag = sourceTag(l);
+            if (tag && !/^(?:him|he)\b/i.test(String(tag.who || tag.text || '')) && !/\(him\b/i.test(l)) continue;
+            const outside = l.replace(/["“][^"“”\n]+["”]/g, ' ').replace(/\([^()]*\)\s*\.?\s*$/, ' ').replace(/^\s*[-*•]\s*/, '');
+            const extra = words(outside.replace(/[^\p{L}\p{N}\s']/gu, ' '));
+            if (spans.length > 1) problem('Holds more than one of his lines. Each line he said goes in its own Knows item: his words, quoted, and the date.');
+            else if (extra > 2) problem(`Mixes our reading into his words: "${outside.trim().slice(0, 100)}". A Knows item from his words holds only his words, quoted, and the date.`);
+        }
+    }
+    // (0.14.0) A rule fix changes only the words that break the rule; every other word of the line stays.
+    if (op.type === 'edit' && Array.isArray(op.lintKinds) && op.lintKinds.length && !op.userEdited) {
+        const kept = unflaggedParts(oldText, op.lintKinds, op.lintKey || '');
+        const nn = normWords(newText);
+        const gone = kept.filter(part => !nn.includes(normWords(part)));
+        if (gone.length) problem(`Changes words that don't break the rule: "${gone[0].slice(0, 120)}". A rule fix changes only the words that break it; every other word stays.`);
+    }
     if (op.source !== 'dates') {
         if (fieldLabel(op.result[0] || '') === 'now' && op.list !== 'knows') {
             const chained = (newText.match(/\bsince\b|\bDay \d+\b/g) || []).length >= 3; // the chain-of-dates problem below says it
@@ -3513,6 +3580,99 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
         if (nw > 150) problem(`The line is ${nw} words long; two to five sentences is enough.`);
     } else if (op.type === 'edit' && ((nw > 70 && ow <= 70) || nw - ow > 40)) problem(`The line grows from ${ow} to ${nw} words.`);
     return { warnings, problems, untick: untick || problems.length > 0 };
+}
+
+const SPEECH_VERBS = 'said|saying|says|told \\w+|telling \\w+|tells \\w+|answered|answering|answers|explained|explaining|explains|admitted|admitting|admits|replied|replying|replies|insisted|insisting|claimed|claiming';
+const REPORTED_RE = new RegExp(`\\b(?:${SPEECH_VERBS})\\b[^.;]*?\\b(?:and )?that (?!day\\b|night\\b|morning\\b|evening\\b|afternoon\\b|week\\b|time\\b|one\\b|(?:${WEEKDAYS})\\b)(?:a|an|the|she|he|they|it|I|you|we|his|her|their|no|nothing|every|[A-Z][a-z]+)\\b[^.;]*|\\bgave (?:him|her|them) (?:why|the reason)\\b[:,]?\\s+(?!Q\\b)[^.;]*`);
+
+/** The part of a line that gives someone's words in other words ("saying … that a no would…"), quotes aside; or null. */
+export function reportedSpeech(line) {
+    const t = String(line ?? '').replace(/["“][^"“”\n]*["”]/g, 'Q');
+    const m = t.match(REPORTED_RE);
+    return m ? m[0].trim() : null;
+}
+
+function normWords(t) {
+    return ` ${String(t ?? '').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+}
+
+/** A line's parts between commas, semicolons, colons and full stops, with the separator each ends in. */
+function lineParts(line) {
+    const out = [];
+    const re = /[^,;:.]+(?:[,;:]|\.(?=\s|$)|$)/g;
+    let m;
+    const body = String(line ?? '');
+    while ((m = re.exec(body)) !== null) {
+        if (!m[0]) {
+            re.lastIndex++;
+            continue;
+        }
+        out.push(m[0]);
+    }
+    return out;
+}
+
+const DATE_PHRASE_RE = new RegExp(`(?:,?\\s*\\b(?:on|since|from|until|by|before|after|that)\\s+)?\\bDays?\\s+\\d+(?:\\s*[-–]\\s*\\d+)?(?:\\s*[-–—]\\s*(?:${WEEKDAYS})\\s+\\d{1,2}(?:\\s+and\\s+(?:${WEEKDAYS})\\s+\\d{1,2})?\\s+(?:${MONTHS}))?|(?:,?\\s*\\b(?:on|since|from|until|by)\\s+)?\\b(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS})`, 'g');
+
+/** Whether a part of a line holds what a whole-card check flags. */
+function partFlagged(part, kinds, key) {
+    for (const k of kinds) {
+        if (k === 'count' && part.match(COUNT_RE)) return true;
+        if (k === 'verdict' && part.match(VERDICT_RE)) return true;
+        if (k === 'relative' && relativeTimeWords(part).length) return true;
+        if (k === 'clock' && clockTimes(part).length) return true;
+        if (k === 'standin' && standInWords(part).length) return true;
+        if (k === 'once' && /\bonce\b/i.test(part) && part.match(ONCE_RE)) return true;
+        if (k === 'nowdate' && DATE_IN_LINE_RE.test(part)) return true;
+        if (k === 'repeat' && key && normWords(part).includes(normWords(key))) return true;
+    }
+    return false;
+}
+
+/** The parts of a line a rule fix must keep word for word: every part the check didn't flag (the label too). */
+export function unflaggedParts(line, kinds, key = '') {
+    const lead = String(line ?? '').match(/^\s*(?:[-*•]\s*)?(?:\d+[.)]\s*)?/)[0];
+    return lineParts(String(line ?? '').slice(lead.length))
+        .filter(p => !partFlagged(p, kinds, key))
+        .map(p => p.replace(/[,;:.]$/, '').trim())
+        .filter(p => p.split(/\s+/).length >= 2);
+}
+
+/**
+ * The line with what a whole-card check flags cut out (0.14.0): dates and clock times as phrases, other flagged
+ * words with the part of the line they sit in. null when nothing is left to keep.
+ */
+export function cutFlagged(line, kinds, key = '') {
+    const l = String(line ?? '');
+    const lead = l.match(/^\s*(?:[-*•]\s*)?(?:\d+[.)]\s*)?(?:[A-Z][A-Za-z ]{0,30}?:\s+)?/)[0];
+    let body = l.slice(lead.length);
+    if (kinds.includes('nowdate')) body = body.replace(DATE_PHRASE_RE, '');
+    if (kinds.includes('clock')) body = body.replace(CLOCK_RE, '');
+    const rest = kinds.filter(k => k !== 'nowdate' && k !== 'clock');
+    if (rest.length) {
+        const parts = lineParts(body);
+        const keep = [];
+        let cutLast = false;
+        parts.forEach((p, k) => {
+            // A part that hangs on the one just cut ("which he read…") goes with it.
+            const hangs = cutLast && /^\s*(?:which|who|whom|whose)\b/i.test(p);
+            cutLast = false;
+            if (!hangs && !partFlagged(p, rest, key)) {
+                keep.push(p);
+                return;
+            }
+            cutLast = true;
+            // A cut part that ended a sentence gives its full stop to the part before it.
+            if (/\.\s*$/.test(p) && keep.length) keep[keep.length - 1] = keep[keep.length - 1].replace(/[,;:]\s*$/, '.');
+            void k;
+        });
+        body = keep.join('');
+    }
+    body = body.replace(/\s{2,}/g, ' ').replace(/\s+([,;:.])/g, '$1').replace(/([,;:])\s*([,;:.])/g, '$2').replace(/^[\s,;:.]+/, '').replace(/[,;:]\s*$/, '.').trim();
+    if (!body || body.split(/\s+/).length < 3) return null;
+    body = body.charAt(0).toUpperCase() === body.charAt(0) || /^[a-z]/.test(body) && !lead.trim() ? body : body;
+    if (lead.trim() && /^[a-z]/.test(body) && /^\s*(?:[-*•]\s*)?$/.test(lead)) body = body.charAt(0).toUpperCase() + body.slice(1);
+    return `${lead}${body}`;
 }
 
 /** Word-level diff. @returns {{type: 'same'|'add'|'del', text: string}[]} */

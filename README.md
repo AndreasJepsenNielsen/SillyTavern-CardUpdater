@@ -429,7 +429,22 @@ fails. Lines written before a change that the fix step neither rewrote nor showe
 removed: they were never shown to fail. A change outside the ticked sections, or in PERSONALITY, comes ticked when
 it only cuts or puts words in the past tense.
 
-**Save run report** writes the card as it will be saved, every change with whether it is ticked, blocked or
+**0.14.0.** The gate never deletes a whole old line: it cuts the words a check flags (a date, a count, "once" with
+the part of the line it sits in) and keeps the rest; if what is left still fails, the line stays as it was and is
+listed. A fix of a line that breaks a rule changes only the words that break it. Shared history gives what was said
+in quotes, never "saying … that …" in other words. A Knows item from his words holds only his words, quoted, and the
+date, one line per item, and his stances count only when they are in Knows. Keeping a line with a log line needs a
+log line about that line. A change to a line that rests on something that ended is read clause by clause by the
+check.
+
+**Speed (0.14.0).** Each step's thinking is leashed (what it decides, when it is done, what it leaves to the code)
+and capped. A reply cut off at the length limit is never sent again unchanged: a part of the story is read in two
+halves, any other step thinks one level lower. The pass for lines no longer true and the rewrite of how they are
+with you go out side by side, and so do the final read and the cuts; ticked cards are drafted side by side too
+(**Cards drafted at the same time**, 3 by default). With OpenRouter, **fastest provider first** sends
+`provider.sort: throughput` (on by default; Extra body parameters can add an ignore list).
+
+**Save run report** writes the time and tokens of each request, the card as it will be saved, every change with whether it is ticked, blocked or
 dropped and why, the log lines used and every model reply to a text file.
 
 Turn these off with **Check each draft** and **Fix what the check finds**. Tighten drafts get the check without

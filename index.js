@@ -17,13 +17,13 @@ import {
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
     cardLint, relatedLines, sizeCandidates, cutSystemPrompt, cutUserPrompt, parseCuts, verifyCuts, changeDayOf, holdsVerified,
-    describeOp,
+    describeOp, thinkingLeash, STEP_TOKENS, cutFlagged,
 } from './updater.js';
 import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.13.0'; // keep in step with manifest.json
+const VERSION = '0.14.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -54,6 +54,8 @@ const DEFAULTS = Object.freeze({
     sections: Object.fromEntries(UPDATABLE.map(([k]) => [k, true])),
     copiedFromSummaryception: false,
     cardTemplate: '', // template for new cards; empty = the built-in v12
+    cardsAtOnce: 3, // cards drafted side by side (0.14.0)
+    fastestProvider: true, // OpenRouter: provider.sort "throughput" (0.14.0)
 });
 
 function ctx() {
@@ -333,14 +335,46 @@ function planText(card, plan, relog = false) {
 }
 
 /** Sends once, and once more if the model got stuck or ran out of tokens. */
-async function sendWithRetry(s, system, user, opts) {
+const LOWER = { high: 'medium', medium: 'low', low: 'low' };
+
+/**
+ * Sends once, and once more if the model got stuck or ran out of tokens (0.14.0): a step's thinking is leashed and
+ * capped; a reply cut off at the length limit, or stopped for repeating itself, is never sent again unchanged: the
+ * retry thinks one level lower and is told it ran out of room. With `noLengthRetry` that error goes to the caller,
+ * which splits the input instead. Every request goes into `calls` for the run report.
+ */
+async function sendWithRetry(s, system0, user, opts) {
+    const step = opts.step || '';
+    const system = `${system0}${thinkingLeash(step)}`;
+    const cap = STEP_TOKENS[step];
+    const base = { ...opts };
+    if (cap && !base.maxTokens) base.maxTokens = Math.min(Number(s.maxTokens) || cap, cap);
+    const once = async (sys, o, retry) => {
+        const rec = { step: opts.stepLabel || step || 'request', at: Date.now(), inChars: sys.length + user.length, retry: retry || '' };
+        if (Array.isArray(opts.calls)) opts.calls.push(rec);
+        try {
+            return await send(s, sys, user, { ...o, onMeta: (m) => { rec.meta = m; } });
+        } catch (err) {
+            rec.error = err?.message || String(err);
+            throw err;
+        } finally {
+            rec.ms = Date.now() - rec.at;
+        }
+    };
     try {
-        return await send(s, system, user, opts);
+        return await once(system, base, '');
     } catch (err) {
         if (opts.signal?.aborted || !(err instanceof ModelError) || !err.retryable) throw err;
+        if (err.kind === 'length' || err.kind === 'loop') {
+            if (opts.noLengthRetry) throw err;
+            console.warn(LOG, 'retrying with less thinking after:', err.message);
+            if (opts.onRetry) opts.onRetry(err);
+            const note = '\n\nYOUR LAST ANSWER TO THIS RAN OUT OF ROOM while thinking. Decide each item once, briefly, and write the reply.';
+            return await once(`${system}${note}`, { ...base, reasoning: LOWER[base.reasoning] || 'low' }, 'less thinking');
+        }
         console.warn(LOG, 'retrying after:', err.message);
         if (opts.onRetry) opts.onRetry(err);
-        return await send(s, system, user, opts);
+        return await once(system, base, 'again');
     }
 }
 
@@ -587,12 +621,21 @@ async function openUpdater() {
         root.find('.cu-stop').show();
         const doRead = readFrom();
         const doRelog = relog();
-        for (let i = 0; i < chosen.length; i++) {
-            if (stopAfter || abort.signal.aborted) break;
+        // (0.14.0) Cards side by side, up to "Cards at the same time"; each card's box shows its own progress.
+        const tasks = chosen.map((card, i) => async () => {
+            if (stopAfter || abort.signal.aborted) return;
             const block = $('<div class="cu-result"></div>').appendTo(root.find('.cu-results'));
+            const line = $('<div class="cu-muted cu-card-status"></div>').appendTo(block);
+            const cardStatus = { text: (t) => { line.text(t); } };
             const counter = `${i + 1}/${chosen.length}`;
-            if (tighten) await runTighten(chosen[i], kinds, s, block, root.find('.cu-status'), abort.signal, counter, root.find('.cu-original-box').prop('checked'));
-            else await runCard(chosen[i], kinds, doRead, s, block, root.find('.cu-status'), abort.signal, counter, doRelog);
+            if (tighten) await runTighten(card, kinds, s, block, cardStatus, abort.signal, counter, root.find('.cu-original-box').prop('checked'));
+            else await runCard(card, kinds, doRead, s, block, cardStatus, abort.signal, counter, doRelog);
+        });
+        root.find('.cu-status').text(`Drafting ${chosen.length} card${chosen.length === 1 ? '' : 's'}${chosen.length > 1 ? `, ${Math.min(chosen.length, Math.max(1, Number(s.cardsAtOnce) || 1))} at a time` : ''}… progress shows in each card's box.`);
+        try {
+            await runPool(tasks, Math.max(1, Number(s.cardsAtOnce) || 1));
+        } catch (err) {
+            console.error(LOG, err);
         }
         running = false;
         root.find('.cu-draft, .cu-tighten, .cu-newdraft').removeClass('disabled');
@@ -630,6 +673,8 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         return;
     }
     const edited = await syncBaseline(`${card.world}|${card.uid}`, content);
+    const calls = []; // every request of this run, for the run report (0.14.0)
+    const started0 = Date.now();
 
     // Step 1: read the new part of the story into the character's log.
     const plan = planCard(card, { ...read, stamp: canonStamp(content) });
@@ -640,12 +685,25 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         show();
         const tick = setInterval(show, 1000);
         const sys = logSystemPrompt(card.title, c.name1);
-        const tasks = plan.chunks.map(chunk => async () => {
-            const firstMsg = chunk.items.find(x => x.kind === 'message' || x.from >= 0);
+        const readPart = async (items, label) => {
+            const firstMsg = items.find(x => x.kind === 'message' || x.from >= 0);
             const lastDate = firstMsg && firstMsg.from > 0 ? storyDateFrom(c.chat, firstMsg.from - 1) : '';
-            const reply = await sendWithRetry(s, sys, logUserPrompt({ name: card.title, names: card.names, text: chunk.text, lastDate }), { signal, reasoning: s.logThinking });
+            const text = items.map(x => x.text).join('\n\n');
+            try {
+                const reply = await sendWithRetry(s, sys, logUserPrompt({ name: card.title, names: card.names, text, lastDate }), { signal, reasoning: s.logThinking, step: 'log', stepLabel: label, calls, noLengthRetry: items.length > 1 });
+                return checkLogLines(parseLog(reply), items, c.chat);
+            } catch (err) {
+                // (0.14.0) A part cut off at the length limit is read again in two halves, never sent unchanged.
+                if (!(err instanceof ModelError) || !['length', 'loop'].includes(err.kind) || items.length < 2) throw err;
+                const half = Math.ceil(items.length / 2);
+                const [a, b] = await Promise.all([readPart(items.slice(0, half), `${label}a`), readPart(items.slice(half), `${label}b`)]);
+                return [...a, ...b];
+            }
+        };
+        const tasks = plan.chunks.map((chunk, k) => async () => {
+            const lines = await readPart(chunk.items, `log ${k + 1}`);
             done++;
-            return checkLogLines(parseLog(reply), chunk.items, c.chat);
+            return lines;
         });
         let parts;
         try {
@@ -700,7 +758,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         storyDate: storyDateFrom(c.chat),
         tokens: approxTokens(content.length),
         limit: tier.limit,
-        tier, original, authorKnown,
+        tier, original, authorKnown, calls, started: started0,
     };
     // Where he stands, or a term he set, in his words: every one must end up in the Knows list of his entry.
     job.stances = stanceLines(job.log);
@@ -717,6 +775,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             signal,
             reasoning: s.updateThinking,
             model: s.updateModel,
+            step: 'update', calls,
             onProgress: progress('updating the card'),
             onRetry: () => status.text(`${card.title} (${counter}): the model got stuck, trying once more…`),
         });
@@ -733,24 +792,30 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
     const raws = [['Model reply', reply]];
 
+    // Steps 2b and 2c go out side by side (0.14.0): both work from the update's changes.
+    const settle = p => p.then(r => ({ r }), e => ({ e }));
+    const doSweep = s.sweepDrafts && (ops.length || parsed.now.length);
+    // When something ended or changed, the lines that may rest on it are answered one by one.
+    const toTest = doSweep ? linesToTest(content, { now: parsed.now, ops: ops.filter(o => !o.invalid), skip: portraitOn ? targetIdx : null }) : [];
+    const sweepAsk = doSweep ? settle(sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
+        card: job.numbered, title: card.title, sections: job.sections, now: parsed.now, log: job.log,
+        trackers: job.trackers, storyDate: job.storyDate, ops: ops.filter(o => !o.invalid),
+        tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest,
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', calls, onProgress: progress('looking for lines that are no longer true') })) : null;
+    const scenes = portraitOn ? sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS }) : null;
+    const portraitAsk = portraitOn ? settle(sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+        card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
+        ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', calls, onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`) })) : null;
+    if (doSweep || portraitOn) status.text(`${card.title} (${counter}): looking for lines no longer true${portraitOn ? ` and rewriting how ${card.title} is with ${c.name1 || 'the player'}` : ''}…`);
+
     // Step 2b: every line of the card against what is true now; a change for each line that no longer is.
     let sweep = { ran: false };
-    if (s.sweepDrafts && (ops.length || parsed.now.length)) {
-        status.text(`${card.title} (${counter}): looking for lines that are no longer true…`);
-        // When something ended or changed, the lines that may rest on it are answered one by one.
-        const toTest = linesToTest(content, { now: parsed.now, ops: ops.filter(o => !o.invalid), skip: portraitOn ? targetIdx : null });
+    if (doSweep) {
         try {
-            const sweepReply = await sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
-                card: job.numbered, title: card.title, sections: job.sections, now: parsed.now, log: job.log,
-                trackers: job.trackers, storyDate: job.storyDate, ops: ops.filter(o => !o.invalid),
-                tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest,
-            }), {
-                signal,
-                reasoning: s.updateThinking,
-                model: s.updateModel,
-                onProgress: progress('looking for lines that are no longer true'),
-                onRetry: () => status.text(`${card.title} (${counter}): the model got stuck, trying once more…`),
-            });
+            const got = await sweepAsk;
+            if (got.e) throw got.e;
+            const sweepReply = got.r;
             raws.push(['Reply for lines no longer true', sweepReply]);
             const found = parseOps(sweepReply);
             const first = ops.length;
@@ -773,19 +838,10 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     let portrait = { ran: false };
     let yielded = [];
     if (portraitOn) {
-        status.text(`${card.title} (${counter}): rewriting how ${card.title} is with ${c.name1 || 'the player'}…`);
-        const scenes = sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS });
         try {
-            const portraitReply = await sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
-                card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
-                ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
-            }), {
-                signal,
-                reasoning: s.updateThinking,
-                model: s.updateModel,
-                onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`),
-                onRetry: () => status.text(`${card.title} (${counter}): the model got stuck, trying once more…`),
-            });
+            const got = await portraitAsk;
+            if (got.e) throw got.e;
+            const portraitReply = got.r;
             raws.push(['Reply for how they are with the player character', portraitReply]);
             let found = parseOps(portraitReply).ops.filter(o => targetIdx.has(o.line - 1) && o.type !== 'add');
             // Rewrites that break a code check (no source, one day only, a date in Now…) go back to this step once,
@@ -801,7 +857,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
                     card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
                     ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
                     problems: flaggedP.map(x => ({ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems })),
-                }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('fixing the rewritten lines') });
+                }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: 'portrait fix', calls, onProgress: progress('fixing the rewritten lines') });
                 } catch (err) {
                     if (signal?.aborted) throw err;
                     console.warn(LOG, 'fixing the rewritten lines failed; keeping the first rewrite', err);
@@ -852,62 +908,66 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     result.portrait = portrait;
     result.dropped.push(...yielded);
 
-    // Step 4: the whole card as it will read, for splices, clashes and leftovers the line-by-line steps can't see.
+    // Steps 4 and 5 go out side by side (0.14.0): the final read, and when a size warning fires, the cuts. Both read
+    // the card with the changes that come ticked; a cut of a line the final read changes is left out.
+    const ignoreC = [...(card.names || []), ...personaNames];
+    const retoldNow = retellings(result.ops, ignoreC);
+    // Only the changes that come ticked: a change the check flagged shouldn't bend other lines to agree with it.
+    const likely = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates, original: job.original, src: job.src, retold: retoldNow }).untick);
+    const aft = cardAfter(content, likely);
+    const share = Number(s.entryShare) || 0;
+    const size = sizeWarnings(aft.text, { tier: tier.tier, limit: tier.limit, personaNames, share });
+    let sizeNow = size.tokens;
+    let entryNow = size.entryTokens;
+    const overCard = () => tier.limit && sizeNow > tier.limit;
+    const overEntry = () => size.entryCap && entryNow > size.entryCap;
+    const cands = overCard() || overEntry() ? sizeCandidates(aft, { original: job.original, logAll: job.logAll, ignoreNames: ignoreC, dates }) : [];
+    const doCoherence = s.coherenceDrafts && result.ops.some(o => !o.invalid && o.kind !== 'canon');
+    const settle2 = p => p.then(r => ({ r }), e => ({ e }));
+    const coherenceAsk = doCoherence ? settle2(sendWithRetry(s, coherenceSystemPrompt(c.name1), coherenceUserPrompt({
+        card: numberAfter(aft, likely), title: card.title, storyDate: job.storyDate, days: job.days,
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'coherence', calls, onProgress: progress('reading the whole card as it will be') })) : null;
+    const cutAsk = cands.length ? settle2(sendWithRetry(s, cutSystemPrompt(c.name1), cutUserPrompt({
+        card: numberAfter(aft, likely), title: card.title, candidates: cands, tokens: size.tokens, limit: tier.limit, entryTokens: size.entryTokens, entryCap: size.entryCap,
+    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'cut', calls, onProgress: progress('choosing what to cut for size') })) : null;
+    if (doCoherence || cutAsk) status.text(`${card.title} (${counter}): reading the whole card as it will be${cutAsk ? ', and choosing what to cut for size' : ''}…`);
+
     result.coherence = { ran: false };
-    if (s.coherenceDrafts && result.ops.some(o => !o.invalid && o.kind !== 'canon')) {
-        status.text(`${card.title} (${counter}): reading the whole card as it will be…`);
-        try {
-            // Only the changes that come ticked: a change the check flagged shouldn't bend other lines to agree with it.
-            const retoldNow = retellings(result.ops, [...(card.names || []), ...personaNames]);
-            const likely = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates, original: job.original, src: job.src, retold: retoldNow }).untick);
-            const after = cardAfter(content, likely);
-            const coherenceReply = await sendWithRetry(s, coherenceSystemPrompt(c.name1), coherenceUserPrompt({
-                card: numberAfter(after, likely), title: card.title, storyDate: job.storyDate, days: job.days,
-            }), {
-                signal,
-                reasoning: s.updateThinking,
-                model: s.updateModel,
-                onProgress: progress('reading the whole card as it will be'),
-                onRetry: () => status.text(`${card.title} (${counter}): the model got stuck, trying once more…`),
-            });
-            result.raws.push(['Reply for the final read of the card', coherenceReply]);
-            const fx = applyCoherence(content, result.ops, after.origin, parseOps(coherenceReply).ops, ranges, { dates });
-            result.ops = fx.ops;
-            result.dropped.push(...fx.dropped);
-            result.coherence = { ran: true, revised: fx.revised, added: fx.added };
-        } catch (err) {
+    if (doCoherence) {
+        const got = await coherenceAsk;
+        if (got.e) {
             if (signal?.aborted) {
                 block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
                 return;
             }
-            console.error(LOG, err);
-            result.coherence = { ran: true, failed: err?.message || String(err) };
+            console.error(LOG, got.e);
+            result.coherence = { ran: true, failed: got.e?.message || String(got.e) };
+        } else {
+            result.raws.push(['Reply for the final read of the card', got.r]);
+            const fx = applyCoherence(content, result.ops, aft.origin, parseOps(got.r).ops, ranges, { dates });
+            result.ops = fx.ops;
+            result.dropped.push(...fx.dropped);
+            result.coherence = { ran: true, revised: fx.revised, added: fx.added };
         }
     }
-    // Step 5: when a size warning fires, cut lines nothing needs (0.12.3): history beats no line of the card and no
-    // later scene refers to, and lines another line already holds. Code picks the candidates, the model chooses and
-    // quotes what keeps each fact, and code checks each cut. Cuts that hold up come ticked, until it is under.
+    // Step 5 (0.12.3): cut lines nothing needs: history beats no line of the card and no later scene refers to, and
+    // lines another line already holds. Code picks the candidates, the model chooses and quotes what keeps each fact,
+    // and code checks each cut. Cuts that hold up come ticked, until it is under.
     result.cuts = { ran: false };
-    try {
-        const retoldC = retellings(result.ops, [...(card.names || []), ...personaNames]);
-        const ticked = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates, original: job.original, src: job.src, retold: retoldC }).untick);
-        const aft = cardAfter(content, ticked);
-        const share = Number(s.entryShare) || 0;
-        const size = sizeWarnings(aft.text, { tier: tier.tier, limit: tier.limit, personaNames, share });
-        const overCard = () => tier.limit && sizeNow > tier.limit;
-        const overEntry = () => size.entryCap && entryNow > size.entryCap;
-        let sizeNow = size.tokens;
-        let entryNow = size.entryTokens;
-        if (overCard() || overEntry()) {
-            const ignore = [...(card.names || []), ...personaNames];
-            const cands = sizeCandidates(aft, { original: job.original, logAll: job.logAll, ignoreNames: ignore, dates });
-            if (cands.length) {
-                status.text(`${card.title} (${counter}): over its size, choosing what to cut…`);
-                const cutReply = await sendWithRetry(s, cutSystemPrompt(c.name1), cutUserPrompt({
-                    card: numberAfter(aft, ticked), title: card.title, candidates: cands, tokens: size.tokens, limit: tier.limit, entryTokens: size.entryTokens, entryCap: size.entryCap,
-                }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('choosing what to cut for size') });
-                result.raws.push(['Reply for cuts for size', cutReply]);
-                const ok = verifyCuts(parseCuts(cutReply), cands, aft.text, ignore);
+    if (overCard() || overEntry()) {
+        if (!cutAsk) result.cuts = { ran: true, candidates: 0, cut: 0, before: size.tokens, after: sizeNow };
+        else {
+            const got = await cutAsk;
+            if (got.e) {
+                if (signal?.aborted) {
+                    block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
+                    return;
+                }
+                console.error(LOG, got.e);
+                result.cuts = { ran: true, failed: got.e?.message || String(got.e) };
+            } else {
+                result.raws.push(['Reply for cuts for size', got.r]);
+                const ok = verifyCuts(parseCuts(got.r), cands, aft.text, ignoreC);
                 const entryIdx = personaEntryLines(aft.text, personaNames);
                 const busy = new Set(result.ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
                 const take = [];
@@ -922,7 +982,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
                     take.push(cut);
                 }
                 if (take.length) {
-                    let next = Math.max(0, ...result.ops.map(o => o.id)) + 1;
+                    let next = Math.max(0, ...result.ops.map(o => (Number.isInteger(o.id) ? o.id : 0))) + 1;
                     const cutOps = resolveOps(content, take.map(cut => ({
                         id: next++, type: 'remove', line: cut.orig + 1, find: null, text: '', source: 'size', keptLine: cut.kept,
                         reason: cut.kind === 'repeat' ? 'Over the size warning: another line already holds this.' : 'Over the size warning: nothing on the card or later in the story refers to this beat.',
@@ -930,15 +990,8 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
                     result.ops.push(...cutOps.filter(o => !o.invalid));
                 }
                 result.cuts = { ran: true, candidates: cands.length, cut: take.length, before: size.tokens, after: sizeNow };
-            } else result.cuts = { ran: true, candidates: 0, cut: 0, before: size.tokens, after: sizeNow };
+            }
         }
-    } catch (err) {
-        if (signal?.aborted) {
-            block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
-            return;
-        }
-        console.error(LOG, err);
-        result.cuts = { ran: true, failed: err?.message || String(err) };
     }
     // Step 6 (0.13.0): nothing that fails a check is saved, whichever step wrote it.
     finalGate(job, result);
@@ -998,6 +1051,11 @@ function codeCheck(job, ops) {
             delete op.codeProblems;
             continue;
         }
+        // (0.14.0) A change to a Shared history line that broke a rule keeps every part the rule didn't flag.
+        if (op.type === 'edit' && op.source !== 'lint' && op.list === 'shared history' && job.lintBefore.has(op.index)) {
+            const k = [...job.lintBefore.get(op.index)].filter(x => ['count', 'verdict', 'once', 'standin', 'clock', 'relative'].includes(x));
+            if (k.length) op.lintKinds = k;
+        }
         const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
         const all = [...w.problems, ...(onOps.get(op.id) || []).filter(t => !w.problems.includes(t))];
         if (all.length) op.codeProblems = all;
@@ -1055,6 +1113,7 @@ function gate(job, ops, { before = [], stale = [], why = 'two fix rounds' } = {}
     const allowed = new Set();
     for (const r of job.ranges) for (let i = r.start + 1; i < r.end; i++) allowed.add(i);
     const outside = [];
+    const kept = [];
     const inside = (i, what) => {
         if (allowed.has(i)) return true;
         outside.push(what);
@@ -1072,24 +1131,22 @@ function gate(job, ops, { before = [], stale = [], why = 'two fix rounds' } = {}
             fresh.push({ id: nextId++, type: 'add', line: Math.max(1, x.line - 1), find: null, text: lines[x.index], source: 'gate', gateKind: 'moved', reason: 'Moved into date order: the same line, word for word.' });
             continue;
         }
-        fresh.push({ id: nextId++, type: 'remove', line: x.line, find: null, text: '', source: 'gate', gateKind: 'lint', reason: `Still breaks a rule after ${why}: ${x.problem}` });
+        // (0.14.0) Never a whole old line: the gate cuts what breaks the rule, and when what is left still fails,
+        // the line stays as it was and is listed.
+        const key = (x.problem.match(/\("([^"]+)"\)/) || [])[1] || '';
+        const cut = x.kinds.every(k => k !== 'order') ? cutFlagged(lines[x.index], x.kinds, key) : null;
+        const cutOk = cut && cut !== lines[x.index] && !cardLint(job.content.split(/\r?\n/).map((l, i) => (i === x.index ? cut : l)).join('\n'), { dates: job.dates }).some(e => e.index === x.index && e.kind !== 'order');
+        if (cutOk) fresh.push({ id: nextId++, type: 'edit', line: x.line, find: null, text: cut, source: 'gate', gateKind: 'cut', reason: `Cut by the gate after ${why}: ${x.problem}` });
+        else kept.push({ ...x, why: cut ? 'what is left after the cut still breaks a rule' : 'nothing is left once the flagged words are cut' });
     }
-    for (const x of before) {
-        if (busy.has(x.index) || !inside(x.index, `line ${x.index + 1} (${x.label}): ${x.text.trim()} — rests on something that ended or changed`)) continue;
-        busy.add(x.index);
-        fresh.push({ id: nextId++, type: 'remove', line: x.index + 1, find: null, text: '', source: 'gate', gateKind: 'before', reason: `Still rests on something that ended or changed after ${why}: not rewritten, and no log line from that day or later shows it still holds.` });
-    }
-    for (const x of stale) {
-        if (busy.has(x.line - 1) || !inside(x.line - 1, `line ${x.line} (${x.label}): ${x.text}`)) continue;
-        busy.add(x.line - 1);
-        fresh.push({ id: nextId++, type: 'remove', line: x.line, find: null, text: '', source: 'gate', gateKind: 'stale', reason: `The check found it no longer true and ${why} didn't fix it: ${x.text}`.slice(0, 400) });
-    }
+    void before;
+    void stale; // (0.14.0) stale lines no round fixed stay as they are, listed in the review
     if (fresh.length) list = resolveOps(job.content, [...list, ...fresh], job.ranges, { dates: job.dates });
     for (const op of list) {
         const b = blocked.find(x => x.id === op.id);
         if (b) op.blocked = b.blocked;
     }
-    return { ops: list, dropped, removed: list.filter(o => o.source === 'gate' && !o.invalid), blocked, outside };
+    return { ops: list, dropped, removed: list.filter(o => o.source === 'gate' && !o.invalid), blocked, outside, kept };
 }
 
 /**
@@ -1110,14 +1167,15 @@ function finalGate(job, result) {
     const g = gate(job, result.ops, { why: 'the final read' });
     result.ops = g.ops;
     result.dropped.push(...g.dropped);
-    const gs = result.gate || { dropped: 0, removed: 0, moved: 0, blocked: 0 };
+    const gs = result.gate || { dropped: 0, cut: 0, moved: 0, blocked: 0 };
     result.gate = {
         dropped: gs.dropped + g.dropped.length,
-        removed: g.removed.filter(o => o.gateKind !== 'moved').length,
+        cut: g.removed.filter(o => o.gateKind === 'cut').length,
         moved: g.removed.filter(o => o.gateKind === 'moved').length,
         blocked: g.blocked.length,
         reverted,
         outside: g.outside,
+        kept: [...(gs.kept || []), ...g.kept.filter(x => !(gs.kept || []).some(y => y.index === x.index))],
     };
 }
 
@@ -1146,7 +1204,11 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     // with a log line from that day or later: the fix step rewrites, removes, or keeps them with such a line.
     const touchedIn = list => new Set(list.filter(o => !o.invalid && !o.dropped && o.type !== 'add').map(o => o.index));
     const touched0 = touchedIn(firstOps);
-    out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), job.logAll || job.log, job.changeDay)));
+    const holdNames = [...(job.card.names || []), ...personaNames];
+    out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), job.logAll || job.log, job.changeDay, x.text, holdNames)));
+    // (0.14.0) A change to a line that rests on what ended: the check reads every clause of it against what is true now.
+    const restIdx = new Set((job.toTest || []).map(x => x.index));
+    for (const op of firstOps) if (!op.invalid && op.type !== 'add' && restIdx.has(op.index)) op.restsOnEnded = true;
 
     // The check, once, over every change and the whole card.
     let checked = null;
@@ -1155,7 +1217,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         try {
             const related = new Map(live.map(o => [o.id, relatedLines(job.content, o.index)]));
             const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: job.notebook, related }), {
-                signal, reasoning: s.checkThinking, onProgress: progress('checking the changes'),
+                signal, reasoning: s.checkThinking, step: 'check', calls: job.calls, onProgress: progress('checking the changes'),
             });
             out.raws.push(['Check reply', reply]);
             checked = parseOpsCheck(reply);
@@ -1228,7 +1290,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                 stale: sLeft, missing: mLeft, notebook: job.notebook, stances: stLeft,
                 lint: lintLeft, before: bLeft, changeDay: Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : '',
                 tokens: job.tokens, limit: job.limit, days: job.days, round,
-            }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') });
+            }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fix', stepLabel: round === 1 ? 'fix' : 'fix, round 2', calls: job.calls, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') });
             out.raws.push([round === 1 ? 'Fix reply' : 'Fix reply, second round', fixReply]);
         } catch (err) {
             if (signal?.aborted) throw err;
@@ -1244,13 +1306,13 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         // Lines written before the change (and stale lines) that the fix step kept, with a log line from that day or later.
         const fixHolds = parseHolds(fixReply);
         for (const x of bLeft) {
-            if (holdsVerified(fixHolds.get(x.index + 1), job.logAll || job.log, job.changeDay)) {
+            if (holdsVerified(fixHolds.get(x.index + 1), job.logAll || job.log, job.changeDay, x.text, holdNames)) {
                 out.beforeHeld.add(x.index);
                 summary.beforeHeld++;
             }
         }
         for (const x of sLeft) {
-            if (holdsVerified(fixHolds.get(x.line), job.logAll || job.log, null)) {
+            if (holdsVerified(fixHolds.get(x.line), job.logAll || job.log, null, x.quote, holdNames)) {
                 out.staleHeld.add(x.line - 1);
                 summary.staleHeld++;
             }
@@ -1282,14 +1344,16 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                 if (target.dropped || revisedIds.has(target.id)) continue;
                 const firstFound = [...(target.firstFound || []), ...(target.found || []), ...(target.codeProblems || []).map(t => ({ kind: 'rule', text: t }))];
                 const rev = { ...raw, id: target.id, source: target.source, fixed: round, firstFound, firstText: target.firstText ?? (target.type === 'remove' ? '' : (target.result || []).join('\n')), firstType: target.firstType ?? target.type };
-                for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine']) if (target[k] !== undefined) rev[k] = target[k];
+                for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine', 'lintKinds', 'lintKey', 'restsOnEnded']) if (target[k] !== undefined) rev[k] = target[k];
                 delete rev.ref;
                 next[next.indexOf(target)] = rev;
                 revisedIds.add(target.id);
                 summary.fixed++;
             } else if (raw.ref === null && raw.lint !== null && raw.lint !== undefined) {
                 const id = nextId++;
-                next.push({ ...raw, id, source: 'lint', lintFor: raw.lint });
+                const item = lintLeft.find(x => x.line === raw.lint);
+                const key = item ? (item.problem.match(/\("([^"]+)"\)/) || [])[1] || '' : '';
+                next.push({ ...raw, id, source: 'lint', lintFor: raw.lint, lintKinds: item ? item.kinds : null, lintKey: key });
                 revisedIds.add(id);
                 summary.lintFixed++;
             } else if (raw.ref === null && raw.before !== null && raw.before !== undefined) {
@@ -1331,13 +1395,14 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
 
         // The check of what this round wrote.
         const recheck = ops.filter(o => revisedIds.has(o.id) && !o.invalid && o.source !== 'portrait');
+        for (const op of recheck) if (op.type !== 'add' && restIdx.has(op.index)) op.restsOnEnded = true;
         if (!recheck.length || !s.checkDrafts) continue;
         say(round === 1 ? 'checking the fixes' : 'checking the last fixes');
         try {
             const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false }), opsCheckUserPrompt({
                 card: job.numbered, title, ops: ops.filter(o => !o.invalid), log: job.log, trackers: job.trackers, notebook: job.notebook, only: recheck,
                 related: new Map(recheck.map(o => [o.id, relatedLines(job.content, o.index)])),
-            }), { signal, reasoning: s.checkThinking, onProgress: progress('checking the fixes') });
+            }), { signal, reasoning: s.checkThinking, step: 'check', stepLabel: round === 1 ? 'check of the fixes' : 'check of round 2', calls: job.calls, onProgress: progress('checking the fixes') });
             out.raws.push([round === 1 ? 'Check reply for the fixes' : 'Check reply for the second fixes', reply]);
             const again = parseOpsCheck(reply);
             if (!again) {
@@ -1366,7 +1431,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const g = gate(job, ops, { stale: staleLeft(), why: out.rounds.length >= 2 ? 'two fix rounds' : out.rounds.length === 1 ? 'the fix round' : 'the checks' });
     out.ops = g.ops;
     out.dropped.push(...g.dropped);
-    out.gate = { dropped: g.dropped.length, removed: g.removed.filter(o => o.gateKind !== 'moved').length, moved: g.removed.filter(o => o.gateKind === 'moved').length, blocked: g.blocked.length, outside: g.outside };
+    out.gate = { dropped: g.dropped.length, cut: g.removed.filter(o => o.gateKind === 'cut').length, moved: g.removed.filter(o => o.gateKind === 'moved').length, blocked: g.blocked.length, outside: g.outside, kept: g.kept };
     return out;
 }
 
@@ -1424,7 +1489,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const items = result.ops.filter(op => op.invalid !== 'It leaves the line as it is.' && !(op.source === 'dates' && op.invalid)).map((op) => {
         const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
         const blocked = !op.invalid && op.source !== 'gate' && failing(op);
-        const locked = op.source === 'gate' && !op.invalid;
+        const locked = false; // (0.14.0) the gate's cuts and moves come ticked; unticking one keeps the line as it was
         return { op, baseWarnings: w.warnings, blocked, locked, accept: locked || (!op.invalid && !w.untick && !blocked) };
     });
     items.sort((a, b) => (a.op.index ?? 1e9) - (b.op.index ?? 1e9) || (a.op.type === 'add') - (b.op.type === 'add') || a.op.id - b.op.id);
@@ -1455,6 +1520,10 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         ...((result.gate && result.gate.outside) || []).map(x => `${x} — not in the sections you ticked, so left as it is`),
         ...(parsed.conflicts || []), ...(result.conflicts || []),
     ];
+    const keptLines = (result.gate && result.gate.kept) || [];
+    const keptHtml = keptLines.length
+        ? `<div class="cu-conflicts"><div class="cu-warn"><b>Lines that still break a rule, kept as they were</b> (the fix step didn't fix them and the gate couldn't cut them without losing more; fix them in the lorebook):</div>${keptLines.map(x => `<div class="cu-warn">• line ${x.line} (${esc(x.label || 'top')}): ${esc(x.text.length > 160 ? `${x.text.slice(0, 160)}…` : x.text)} — ${esc(x.problem)}</div>`).join('')}</div>`
+        : '';
     const missingHtml = result.missingLeft.length
         ? `<div class="cu-conflicts"><div class="cu-warn"><b>Notebook lines not on the card yet</b> (the chat preset deletes them once the canon point is stamped; add them before you save it):</div>${result.missingLeft.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>`
         : '';
@@ -1499,7 +1568,8 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         const parts = [];
         if (g.dropped) parts.push(`${g.dropped} change${g.dropped === 1 ? '' : 's'} that still failed dropped (their lines stay as they were; listed under "Dropped after the check")`);
         if (g.reverted) parts.push(`${g.reverted} change${g.reverted === 1 ? '' : 's'} from the final read put back as before it`);
-        if (g.removed) parts.push(`${g.removed} line${g.removed === 1 ? '' : 's'} already on the card that still failed removed (marked "Removed by the gate")`);
+        if (g.cut) parts.push(`${g.cut} line${g.cut === 1 ? '' : 's'} already on the card cut down to what passes (marked "Cut by the gate")`);
+        if ((g.kept || []).length) parts.push(`${g.kept.length} line${g.kept.length === 1 ? '' : 's'} that still break a rule kept as they were (listed at the top)`);
         if (g.moved) parts.push(`${g.moved} line${g.moved === 1 ? '' : 's'} moved into date order`);
         if (g.blocked) parts.push(`${g.blocked} stance${g.blocked === 1 ? '' : 's'} blocked until fixed`);
         return `<div class="${parts.length ? 'cu-warn' : 'cu-ok'}">${parts.length ? `Nothing that fails a check is saved: ${esc(parts.join('; '))}.` : 'Every change passes the checks.'}</div>`;
@@ -1529,7 +1599,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const cutsLine = !cu.ran ? ''
         : cu.failed ? `<div class="cu-warn">Choosing cuts for size failed (${esc(cu.failed)}); the card is still over its warning.</div>`
             : `<div class="cu-muted">Over its size: ${cu.cut ? `${cu.cut} line${cu.cut === 1 ? '' : 's'} cut (ticked, marked "Cut for size"), ≈${cu.before.toLocaleString()} → ≈${cu.after.toLocaleString()} tokens` : cu.candidates ? 'nothing among the candidates could go without losing a fact' : 'no line qualifies to be cut (every history beat is referred to, and nothing repeats another section)'}.</div>`;
-    const head = cardHead(card, tookText()) + editedNote(edited) + authorLine + sweepLine + portraitLine + coherenceLine + cutsLine + checkLine + gateLine + missingHtml + outdatedHtml;
+    const head = cardHead(card, tookText()) + editedNote(edited) + authorLine + sweepLine + portraitLine + coherenceLine + cutsLine + checkLine + gateLine + requestsLine(job) + missingHtml + outdatedHtml;
     const real = items.filter(it => it.op.kind !== 'canon');
 
     const markDone = async () => {
@@ -1555,7 +1625,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const saveGuard = (picked) => {
         const now = codeCheck(job, picked.filter(o => o.kind !== 'canon'));
         const bad = items.filter(it => picked.includes(it.op) && (it.op.codeProblems || []).length);
-        return { now, bad, reasons: [...bad.map(it => `${opHead(it.op)}: ${it.op.codeProblems[0]}`), ...now.carried.map(x => `line ${x.line} (${x.label || 'top'}) is already on the card and ${x.problem.charAt(0).toLowerCase()}${x.problem.slice(1)} Tick its fix, or edit it.`)] };
+        return { now, bad, reasons: bad.map(it => `${opHead(it.op)}: ${it.op.codeProblems[0]}`) };
     };
     const sizeLine = (afterText) => {
         const { tier, limit } = job.tier || cardTier(content, settings().cardLimit);
@@ -1585,7 +1655,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         const stanceHead = stMissing.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>His stances not on the card yet</b> (where he stands, or a term he set; add them to the Knows list of his entry, in his words):</div>${stMissing.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>` : '';
         const order = outOfOrder(cardAfter(content, picked), job.dates);
         const lintHead = [
-            guard.now.carried.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Lines already on the card that break a rule</b> (they block the save until a ticked change fixes them):</div>${guard.now.carried.map(x => `<div class="cu-warn">• line ${x.line} (${esc(x.label || 'top')}): ${esc(x.text.length > 140 ? `${x.text.slice(0, 140)}…` : x.text)} — ${esc(x.problem)}</div>`).join('')}</div>` : '',
+            guard.now.carried.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Lines already on the card that break a rule</b> (no ticked change fixes them; they stay as they are):</div>${guard.now.carried.map(x => `<div class="cu-warn">• line ${x.line} (${esc(x.label || 'top')}): ${esc(x.text.length > 140 ? `${x.text.slice(0, 140)}…` : x.text)} — ${esc(x.problem)}</div>`).join('')}</div>` : '',
             guard.now.listed.length ? `<div class="cu-conflicts"><div class="cu-muted"><b>Lines from the original card that break a rule</b> (the author's words: listed, never rewritten):</div>${guard.now.listed.map(x => `<div class="cu-muted">• line ${x.line} (${esc(x.label || 'top')}): ${esc(x.text.length > 140 ? `${x.text.slice(0, 140)}…` : x.text)} — ${esc(x.problem)}</div>`).join('')}</div>` : '',
         ].join('');
         let html = `${head}${stanceHead}${lintHead}<div class="cu-size">${sizeLine(after)}</div>${repeatHead}`;
@@ -1621,7 +1691,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'lint') notes.push('Rewritten because the line, already on the card, broke a rule.');
             if (op.source === 'before') notes.push(`Rewritten or removed: written before ${changeDay}, and something it rested on ended or changed.`);
             if (op.source === 'size') notes.push(op.keptLine ? `Cut for size: the card already says it: "${op.keptLine.slice(0, 160)}"` : 'Cut for size: a history beat nothing on the card or later in the story refers to.');
-            if (op.source === 'gate') notes.push(op.gateKind === 'move' || op.gateKind === 'moved' ? 'Moved by the gate: the same line, word for word, in date order. Can\'t be unticked.' : `Removed by the gate: ${op.reason || 'it still fails a check.'} Can't be unticked; to keep the line, rewrite it below so it passes.`);
+            if (op.source === 'gate') notes.push(op.gateKind === 'move' || op.gateKind === 'moved' ? 'Moved by the gate: the same line, word for word, in date order.' : `${op.reason || 'Cut by the gate.'} Only the flagged words are cut; untick it to keep the line as it was.`);
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
             if (op.indentFit) notes.push('Indented like the first item of its list.');
@@ -1710,6 +1780,30 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     render();
 }
 
+/** One line on how long the run's requests took, the slowest named (0.14.0). */
+function requestsLine(job) {
+    const calls = job.calls || [];
+    if (!calls.length) return '';
+    const secs = ms => `${Math.round((ms || 0) / 1000)} s`;
+    const slow = calls.slice().sort((a, b) => (b.ms || 0) - (a.ms || 0)).slice(0, 3).map(r => `${r.step} ${secs(r.ms)}`).join(', ');
+    return `<div class="cu-muted">${calls.length} request${calls.length === 1 ? '' : 's'}; slowest: ${esc(slow)}. Time and tokens for each are in the run report.</div>`;
+}
+
+/** The requests of a run, one line each, for the run report (0.14.0). */
+function requestsTable(job) {
+    const t0 = job.started || (job.calls?.[0]?.at ?? Date.now());
+    const rows = (job.calls || []).map((r) => {
+        const m = r.meta || {};
+        const u = m.usage || {};
+        const reason = u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens;
+        const tok = u.prompt_tokens !== undefined
+            ? `${u.prompt_tokens} in, ${u.completion_tokens} out${reason !== undefined ? ` (${reason} thinking)` : ''}${u.cost !== undefined ? `, $${Number(u.cost).toFixed(4)}` : ''}`
+            : `≈${Math.round(r.inChars / 4)} in (from ${r.inChars} chars)`;
+        return `${r.step}${r.retry ? ` [retry: ${r.retry}]` : ''} · starts +${Math.round((r.at - t0) / 1000)} s · ${Math.round((r.ms || 0) / 1000)} s · ${tok} · thinking ${m.reasoningChars ?? '?'} chars, reply ${m.contentChars ?? '?'} chars${m.provider ? ` · ${m.provider}` : ''}${m.finishReason ? ` · ${m.finishReason}` : ''}${r.error ? ` · ERROR: ${r.error}` : ''}`;
+    });
+    return rows;
+}
+
 /**
  * The run report (0.13.0): the card as it will be saved with the ticked changes, every change with whether it is
  * ticked, blocked or dropped and why, the log lines the run used, and every model reply, in one text file.
@@ -1737,6 +1831,10 @@ function downloadReport(job, result, parsed, items, logInfo) {
         `Gate: ${JSON.stringify(result.gate || {})}`,
         `Fix: ${JSON.stringify(result.fix || {})} · rounds: ${JSON.stringify(result.rounds || [])}`,
         `Cuts: ${JSON.stringify(result.cuts || {})}`,
+        `Run: ${Math.round((Date.now() - (job.started || Date.now())) / 1000)} s until this report, ${(job.calls || []).length} requests`,
+        '',
+        '===== REQUESTS (time and tokens each) =====',
+        ...requestsTable(job),
         '',
         '===== CARD AS IT WILL BE SAVED (ticked changes) =====',
         after,
@@ -2357,6 +2455,9 @@ function settingsHtml() {
         <label for="cu_body" title="Added to every request, last, so it can add or replace any field, like SillyTavern's Include Body Parameters. YAML or JSON. A field set to null is left out of the request (reasoning: null drops the thinking effort).">Extra body parameters (YAML or JSON)</label>
         <textarea id="cu_body" class="text_pole" rows="2" placeholder="thinking: {type: enabled}"></textarea>
         <div id="cu_body_error" class="cu-warn" style="display:none"></div>
+        <label class="checkbox_label" title="Sends provider.sort: throughput, so OpenRouter picks the provider that writes fastest. Extra body parameters can still add an ignore list."><input type="checkbox" id="cu_fastest"><span>OpenRouter: fastest provider first</span></label>
+        <label for="cu_cards_at_once" title="How many ticked cards are drafted side by side.">Cards drafted at the same time</label>
+        <input id="cu_cards_at_once" class="text_pole" type="number" min="1" max="6" step="1">
         <label for="cu_update_model">Model for updating and tightening (empty = same as above)</label>
         <input id="cu_update_model" class="text_pole" type="text" placeholder="z-ai/glm-5.3">
         <label class="checkbox_label"><input type="checkbox" id="cu_check"><span>Check each draft (one more request per card)</span></label>
@@ -2438,6 +2539,8 @@ function bindSettings() {
     $('#cu_think_check').val(s.checkThinking).on('change', function () { s.checkThinking = this.value; save(); });
     $('#cu_update_model').val(s.updateModel).on('input', function () { s.updateModel = this.value.trim(); save(); });
     $('#cu_check').prop('checked', !!s.checkDrafts).on('change', function () { s.checkDrafts = !!this.checked; save(); });
+    $('#cu_fastest').prop('checked', s.fastestProvider !== false).on('change', function () { s.fastestProvider = !!this.checked; save(); });
+    $('#cu_cards_at_once').val(Number(s.cardsAtOnce) || 3).on('input', function () { s.cardsAtOnce = Math.max(1, Math.min(6, Number(this.value) || 1)); save(); });
     $('#cu_fix').prop('checked', !!s.fixDrafts).on('change', function () { s.fixDrafts = !!this.checked; save(); });
     $('#cu_sweep').prop('checked', !!s.sweepDrafts).on('change', function () { s.sweepDrafts = !!this.checked; save(); });
     $('#cu_portrait').prop('checked', !!s.portraitDrafts).on('change', function () { s.portraitDrafts = !!this.checked; save(); });

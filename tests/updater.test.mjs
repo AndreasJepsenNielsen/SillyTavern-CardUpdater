@@ -2082,3 +2082,40 @@ test('0.13.0: the prompts ask for quoted sources, removals with a source, and sa
     assert.ok(U.fixSystemPrompt('Leon').includes('A stale line with no change and no <holds> is removed.'));
     assert.ok(U.opsCheckSystemPrompt('Leon').includes('drawn from one scene, in any section, Now and Wants included'));
 });
+
+// ---------------------------------------------------------------- 0.14.0
+
+test('0.14.0: reworded speech in Shared history, a Knows item with our reading, a rule fix that cuts other words', () => {
+    assert.ok(U.reportedSpeech('  - Day 39: she admitted it and came over, saying "I hated that Tuesday" and that a no to Theo would have started questions.'));
+    assert.equal(U.reportedSpeech('  - Day 30: she said that hurt worse than the pool.'), null, '"that" as a pronoun is not reported speech');
+    assert.equal(U.reportedSpeech('  - Day 39: asked why, she said "a no starts questions."'), null);
+    const hist = { id: 1, type: 'add', kind: 'relationships', label: 'RELATIONSHIPS / SAM', list: 'shared history', oldLine: '', source: 'coherence', sourceText: '', result: ['  - Day 39 - Tuesday 24 June: she told him that Theo had her once more.'] };
+    assert.ok(U.opWarnings(hist).problems.some(p => p.startsWith('Gives what was said in other words')));
+    const knows = { ...hist, list: 'knows', result: ['  - his Day 39 stances: the telling was hers, not his — "Answer the question first" (him, Day 39 - Tuesday 24 June)'] };
+    assert.ok(U.opWarnings(knows).problems.some(p => p.startsWith('Mixes our reading into his words')));
+    const two = { ...knows, result: ['  - "Answer the question first"; "Because you still might" (him, Day 39 - Tuesday 24 June)'] };
+    assert.ok(U.opWarnings(two).problems.some(p => p.startsWith('Holds more than one of his lines')));
+    assert.ok(!U.opWarnings({ ...knows, result: ['  - "Because you still might." (him, Day 39 - Tuesday 24 June)'] }).problems.some(p => /reading|more than one/.test(p)));
+    const old = '  - Days 32-33 - Tuesday 17 and Wednesday 18 June: seven texts in two sittings, that her love stands and then the truck time; he read them and did not answer.';
+    const lint = { id: 2, type: 'edit', kind: 'relationships', label: 'RELATIONSHIPS / SAM', list: 'shared history', source: 'lint', oldLine: old, sourceText: '', lintKinds: ['count'] };
+    assert.ok(U.opWarnings({ ...lint, result: ['  - Days 32-33 - Tuesday 17 and Wednesday 18 June: she texted him on Day 32 and again on Day 33; he read the texts and did not answer.'] }).problems.some(p => p.startsWith('Changes words that don\'t break the rule')));
+    assert.ok(!U.opWarnings({ ...lint, result: [old.replace('seven texts in two sittings', 'texted him on Day 32 and Day 33')] }).problems.some(p => p.startsWith('Changes words')));
+});
+
+test('0.14.0: the gate cuts the flagged words, not the line; a hold must be about the line it keeps; stances count in Knows only', () => {
+    const intimacy = '- With Sam: condoms only. She started it as often as he did; since he pinned her hands once and she peaked from it, when he took a round she took his orders.';
+    assert.equal(U.cutFlagged(intimacy, ['once']), '- With Sam: condoms only. She started it as often as he did; when he took a round she took his orders.');
+    assert.equal(U.cutFlagged('- Now: he ended it on Day 30 - Sunday 15 June and set his terms; she walked out.', ['nowdate']), '- Now: he ended it and set his terms; she walked out.');
+    const log = ['- Day 39 - Tuesday 24 June: she texted Theo she moved out of the penthouse. (#2: "I moved out")'];
+    assert.ok(!U.holdsVerified(log[0], log, 39, '- Lives alone in a flat in Koreatown.'), 'a log line about something else');
+    assert.ok(U.holdsVerified(log[0], log, 39, '- Moved out of the penthouse on Day 34.'), 'shares words with the line');
+    const card = ['MAYA', '', 'RELATIONSHIPS', '', 'SAM', '- Knows:', '  - he swims (him, Day 3).', '- Shared history:', '  - Day 39: he said "You\'ll get your answer when I get mine."', '', 'APPEARANCE', '- Tall.'].join('\n');
+    assert.equal(U.missingStances(['- Stance: Sam to Maya: "You\'ll get your answer when I get mine." (#1)'], card, ['Sam']).length, 1, 'only in Shared history: missing from Knows');
+});
+
+test('0.14.0: every step\'s thinking is leashed and capped', () => {
+    for (const step of ['log', 'update', 'sweep', 'portrait', 'check', 'fix', 'coherence', 'cut']) {
+        assert.ok(U.thinkingLeash(step).includes('HOW LONG TO THINK') && U.STEP_TOKENS[step] > 0, step);
+    }
+    assert.equal(U.thinkingLeash('other'), '');
+});
