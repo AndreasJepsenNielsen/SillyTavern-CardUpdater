@@ -1566,7 +1566,7 @@ SAY WHO THEY ARE, NOT WHICH WORDS WERE USED
 
 THE ENTRY'S FIELD LINES
 - Each is a description of how things stand now, in two to five plain sentences. Now: where they stand with ${u} and what the character does with him now; what they are waiting for from him is Wants', not Now's. Wants: what they want from him now. Hides: what they hide from him now (drop anything he has since been told). Speech: how they talk to him now (the voice, how much, who leads, in front of other people). Any other field keeps its own job.
-- Rewrite the whole line. Keep what still holds from the old line, in its own words, drop what has ended, and leave out what happened when (that is Shared history's job). Now carries no date, even when the old Now line has them: drop them. In the other fields, a date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
+- Rewrite the whole line. Keep what still holds from the old line, in its own words, drop what has ended, and leave out what happened when (that is Shared history's job). Never tell a scene's events in a field line (who came where, what was confessed, who was texted): say where things stand or how they talk. The other lines are written at the same time and must not tell it either. Now carries no date, even when the old Now line has them: drop them. In the other fields, a date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
 - Keep the line's bullet and label exactly as they are.
 - Each thing is said once. Now, Wants, Hides and Speech don't repeat each other, Shared history, INTIMACY or SOCIAL WORLD.
 
@@ -1574,10 +1574,12 @@ A LINE IN ANOTHER SECTION
 - Change only its part about ${u}. That part is a sentence of its own, never a clause joined onto another sentence with a comma or a semicolon, and it replaces any earlier words about ${u} in that line. Every other word of the line stays exactly as written.
 - SPEECH AND VOICE: when they talk differently to ${u} than to everyone else, the paragraph keeps one sentence of its own describing that voice (see above).
 - PERSONALITY, IDENTITY and INTIMACY: a sentence on ${u} only where the section needs it; otherwise a short pointer ("how she is with him is in his entry").
+- Add no event to it: what happened is Shared history's.
 - A line that is right as it is: leave it out of your reply.
 
 ALWAYS
-- Write the <source> first: one line per scene the line rests on, its [#number] and a few of its words in quotes, copied letter for letter (six to twelve words, enough to find it), never the whole scene line. Code checks the words against the chat, so don't check them again. Then write the line from those scenes and nothing else.
+- A line that only keeps or cuts words of the old line, or puts them in the past tense, needs no source: write <source>kept</source> and go on.
+- Otherwise write the <source> first: one line per scene the line rests on, its [#number] and a few of its words in quotes, copied letter for letter (six to twelve words, enough to find it), never the whole scene line. Code checks the words against the chat, so don't check them again. Then write the line from those scenes and nothing else.
 - A Speech, Wants, PERSONALITY or INTIMACY line needs scenes from two different days in its source, or the character's own words saying it is theirs ("I always…", "I want…", "that's how I am"). What happened once is Shared history's. This is for what the line newly says: words kept from the old line, or only put in the past tense, need no new source.
 - Facts only from the scenes, the log, the card and, for a canon character's earlier self, the source. No motives or feelings nobody shows.
 - Plain words in the card's own flat style: no literary turns, no lines that land. Body parts by their plain word.
@@ -1612,7 +1614,7 @@ export function portraitUserPrompt({ card, title, entry = '', targets, scenes = 
     if (days) parts.push(days);
     if (problems.length) {
         parts.push(`YOUR REWRITE OF THESE LINES BROKE A RULE. Write each again, source first, so it holds; leave out a line you can't give a source for:\n${problems.map(p => `line ${p.line}: ${p.text}\n${p.problems.map(t => `  - ${t}`).join('\n')}`).join('\n')}`);
-        parts.push(`Return a <change> block only for the line${problems.length === 1 ? '' : 's'} listed here (${problems.map(p => p.line).join(', ')}), or <none/> if none of them should change.${kept.length ? ` Your rewrite${kept.length === 1 ? '' : 's'} of line${kept.length === 1 ? '' : 's'} ${kept.join(', ')} passed and ${kept.length === 1 ? 'is' : 'are'} kept as you wrote ${kept.length === 1 ? 'it' : 'them'}; don't return ${kept.length === 1 ? 'it' : 'them'}.` : ''} A line you leave out keeps your first rewrite, flagged for the player.`);
+        parts.push(`Return a <change> block only for the line${problems.length === 1 ? '' : 's'} listed here (${problems.map(p => p.line).join(', ')}), or <none/> if none of them should change.${kept.length ? ` Line${kept.length === 1 ? '' : 's'} ${kept.join(', ')} ${kept.length === 1 ? 'is' : 'are'} handled elsewhere (kept as written, or rewritten by another request at the same time); don't return ${kept.length === 1 ? 'it' : 'them'}.` : ''} A line you leave out keeps your first rewrite, flagged for the player.`);
         return parts.join('\n\n');
     }
     parts.push(`Rewrite the lines that no longer say how ${title} is with them now. Return only <change> blocks, or <none/>.`);
@@ -3532,7 +3534,10 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
     // What the change rests on (0.12.0): checked only where the change was written from the story. Text the user
     // typed in the review is theirs: only the rules below apply to it (0.13.0).
     if (op.userEdited) src = null;
-    if (src && NEEDS_SOURCE.has(op.source)) {
+    // (0.15.14) A rewrite that only keeps or cuts words of the old line, or puts them in the past tense, brings
+    // nothing new to back.
+    const onlyKept = op.source === 'portrait' && op.type === 'edit' && !!oldText && newWordsIn(oldText, newText).length === 0;
+    if (src && NEEDS_SOURCE.has(op.source) && !onlyKept) {
         const sc = sourceCheck(op, src);
         const where = op.source === 'portrait' ? 'the scenes' : 'the log';
         if (!sc.has) problem(`No source quoted. Copy the ${op.source === 'portrait' ? 'scene' : 'log'} lines this change rests on into <source>, or drop the change.`);

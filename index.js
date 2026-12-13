@@ -23,7 +23,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.13'; // keep in step with manifest.json
+const VERSION = '0.15.14'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -969,12 +969,14 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
                 status.text(`${card.title} (${counter}): fixing ${flaggedP.length} rewritten line${flaggedP.length === 1 ? '' : 's'}…`);
                 let again = '';
                 try {
-                    again = await sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
-                    card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
+                    // (0.15.14) One request per flagged line, side by side, like the first pass.
+                    const keptLines = placedP.filter(o => !o.invalid && !flaggedP.some(x => x.o === o)).map(o => o.line);
+                    again = (await Promise.all(flaggedP.map(x => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+                    card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, fields: targets.fields.filter(f => f.index === x.o.line - 1), general: targets.general.filter(g => g.index === x.o.line - 1) }, scenes: scenes.text, cut: scenes.cut, log: job.log,
                     ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
-                    problems: flaggedP.map(x => ({ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems })),
-                    kept: placedP.filter(o => !o.invalid && !flaggedP.some(x => x.o === o)).map(o => o.line),
-                }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: 'portrait fix', calls, onProgress: progress('fixing the rewritten lines') });
+                    problems: [{ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems }],
+                    kept: [...keptLines, ...flaggedP.filter(y => y !== x).map(y => y.o.line)].sort((a, b) => a - b),
+                }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: flaggedP.length > 1 ? `portrait fix (line ${x.o.line})` : 'portrait fix', calls, onProgress: progress('fixing the rewritten lines') })))).join('\n');
                 } catch (err) {
                     if (signal?.aborted) throw err;
                     console.warn(LOG, 'fixing the rewritten lines failed; keeping the first rewrite', err);
