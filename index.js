@@ -9,7 +9,7 @@ import {
     matchRange, lineDiff, checkUpdate, markNewLines, stripNewMarks, lostOriginalLines, tightenSystemPrompt, tightenUserPrompt,
     checkSystemPrompt, checkUserPrompt, parseCheck, findRepeats, lineLabels,
     numberCard, sectionSpans, parseOps, resolveOps, applyOps, normalizeLogLines, opsCheckSystemPrompt, opsCheckUserPrompt,
-    parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet,
+    parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet, checkLogLines, retellings, unreferencedHistory,
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
     canonOp, uncardedPeople, spokenLines, cardOutline, newCardSystemPrompt, newCardUserPrompt, newCardCheckSystemPrompt,
     newCardCheckUserPrompt, parseCardCheck, newCardFixUserPrompt, parseNewCard, newCardWarnings,
@@ -20,7 +20,7 @@ import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.11.0'; // keep in step with manifest.json
+const VERSION = '0.12.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -252,7 +252,13 @@ function planCard(card, rebuild) {
     const c = ctx();
     const s = settings();
     const key = `${card.world}|${card.uid}`;
-    const log = rebuild ? null : getLog(key);
+    let log = rebuild === true ? null : getLog(key);
+    // 'since-save': the story is read again from the message where the card was last saved; the log lines the card
+    // doesn't hold yet are read again, so they get message numbers and checked quotes.
+    if (rebuild === 'since-save' && log) {
+        const saved = versionStore()[key]?.[0]?.message;
+        log = Number.isInteger(saved) ? { ...log, lines: log.lines.slice(0, log.applied || 0), coveredTo: saved - 1 } : null;
+    }
     const since = log && Number.isInteger(log.coveredTo) ? log.coveredTo : null;
     const { items, end } = storyItems(c.chat, c.chatMetadata?.summaryception, { userName: c.name1, since, firstRunMessages: Number(s.firstRunMessages) || 0 });
     const kept = filterForCharacter(items, card.names);
@@ -349,6 +355,7 @@ async function openUpdater() {
         <div class="cu-label">Sections to update</div>
         <div class="cu-chips">${sectionChips(s)}</div>
         <label class="checkbox_label cu-rebuild"><input type="checkbox" class="cu-rebuild-box"><span>Rebuild the ticked cards' logs from the start of the story</span></label>
+        <label class="checkbox_label cu-reread" title="The story is read again from where each ticked card was last saved. The log lines the card doesn't hold yet are read again, with message numbers and checked quotes."><input type="checkbox" class="cu-reread-box"><span>Read the story again since the ticked cards were last saved</span></label>
         <label class="checkbox_label cu-relog" title="For a card you restored or edited by hand: the update uses every line of its log, also the ones already marked as done. The story isn't read again."><input type="checkbox" class="cu-relog-box"><span>Update from the ticked cards' whole log again (the story isn't read again)</span></label>
         <label class="checkbox_label cu-original" title="Tighten may also condense lines from the card as it was before its first update: repeats, and old backstory down to one line per period. Those changes come flagged and unticked."><input type="checkbox" class="cu-original-box"><span>Tighten: also condense the original card (repeats and old backstory)</span></label>
         <div class="cu-plan cu-muted"></div>
@@ -363,7 +370,7 @@ async function openUpdater() {
 
     let cards = [];
     const chosenCards = () => root.find('[data-card]:checked').toArray().map(el => cards[Number(el.dataset.card)]).filter(Boolean);
-    const rebuild = () => root.find('.cu-rebuild-box').prop('checked');
+    const rebuild = () => (root.find('.cu-rebuild-box').prop('checked') ? true : root.find('.cu-reread-box').prop('checked') ? 'since-save' : false);
     const relog = () => root.find('.cu-relog-box').prop('checked');
     const renderPlan = () => {
         const chosen = chosenCards();
@@ -441,7 +448,7 @@ async function openUpdater() {
         root.find('[data-card]').prop('checked', false);
         renderPlan();
     });
-    root.find('.cu-rebuild-box, .cu-relog-box').on('change', renderPlan);
+    root.find('.cu-rebuild-box, .cu-reread-box, .cu-relog-box').on('change', renderPlan);
     root.find('[data-section]').on('change', function () {
         s.sections[this.dataset.section] = this.checked;
         save();
@@ -497,7 +504,7 @@ async function openUpdater() {
         running = false;
         root.find('.cu-draft, .cu-tighten, .cu-newdraft').removeClass('disabled');
         root.find('.cu-stop').hide();
-        root.find('.cu-rebuild-box, .cu-relog-box').prop('checked', false);
+        root.find('.cu-rebuild-box, .cu-reread-box, .cu-relog-box').prop('checked', false);
         renderPlan();
         root.find('.cu-status').text(stopAfter ? 'Stopped.' : 'Done. Review each card below and save what you want to keep.');
     };
@@ -543,7 +550,7 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
             const lastDate = firstMsg && firstMsg.from > 0 ? storyDateFrom(c.chat, firstMsg.from - 1) : '';
             const reply = await sendWithRetry(s, sys, logUserPrompt({ name: card.title, names: card.names, text: chunk.text, lastDate }), { signal, reasoning: s.logThinking });
             done++;
-            return parseLog(reply);
+            return checkLogLines(parseLog(reply), chunk.items);
         });
         let parts;
         try {
@@ -555,7 +562,7 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
             return;
         }
         clearInterval(tick);
-        if (rebuild) {
+        if (rebuild === true) {
             log.lines = [];
             log.applied = 0;
         }
@@ -617,6 +624,8 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
         return;
     }
     const parsed = parseOps(reply);
+    // What a change's <source> may quote: the log, the notebook, the tracker rows and the update's own "true now" lines.
+    job.src = { log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
     const raws = [['Model reply', reply]];
 
@@ -670,7 +679,30 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
                 onRetry: () => status.text(`${card.title} (${counter}): the model got stuck, trying once more…`),
             });
             raws.push(['Reply for how they are with the player character', portraitReply]);
-            const found = parseOps(portraitReply).ops.filter(o => targetIdx.has(o.line - 1) && o.type !== 'add');
+            let found = parseOps(portraitReply).ops.filter(o => targetIdx.has(o.line - 1) && o.type !== 'add');
+            // Rewrites that break a code check (no source, one day only, a date in Now…) go back to this step once,
+            // since the fix step works from the log and the rewrite works from the scenes.
+            const placedP = resolveOps(content, found.map((o, k) => ({ ...o, id: 10000 + k, source: 'portrait' })), ranges, { dates });
+            const retoldP = retellings([...ops, ...placedP], [...(card.names || []), ...personaNames]);
+            const flaggedP = placedP.map(o => ({ o, w: opWarnings(o, { personaNames, dates, original, src: job.src, retold: retoldP }) })).filter(x => !x.o.invalid && x.w.problems.length);
+            if (flaggedP.length) {
+                status.text(`${card.title} (${counter}): fixing ${flaggedP.length} rewritten line${flaggedP.length === 1 ? '' : 's'}…`);
+                let again = '';
+                try {
+                    again = await sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+                    card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
+                    ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
+                    problems: flaggedP.map(x => ({ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems })),
+                }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('fixing the rewritten lines') });
+                } catch (err) {
+                    if (signal?.aborted) throw err;
+                    console.warn(LOG, 'fixing the rewritten lines failed; keeping the first rewrite', err);
+                }
+                raws.push(['Reply fixing the rewritten lines', again || '(failed; the first rewrite is kept, flagged)']);
+                const redo = new Map(parseOps(again).ops.filter(o => targetIdx.has(o.line - 1) && o.type !== 'add').map(o => [o.line, o]));
+                const flaggedLines = new Set(flaggedP.map(x => x.o.line));
+                found = [...found.filter(o => !flaggedLines.has(o.line) || !redo.has(o.line)), ...[...redo.values()].filter(o => flaggedLines.has(o.line))];
+            }
             // The other steps' changes to these lines give way to the rewrite.
             yielded = ops.filter(o => !o.invalid && o.type !== 'add' && targetIdx.has(o.index))
                 .map(o => ({ ...o, dropped: 'Gave way to the rewrite of how they are with the player character.' }));
@@ -718,7 +750,8 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
         status.text(`${card.title} (${counter}): reading the whole card as it will be…`);
         try {
             // Only the changes that come ticked: a change the check flagged shouldn't bend other lines to agree with it.
-            const likely = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates, original: job.original }).untick);
+            const retoldNow = retellings(result.ops, [...(card.names || []), ...personaNames]);
+            const likely = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates, original: job.original, src: job.src, retold: retoldNow }).untick);
             const after = cardAfter(content, likely);
             const coherenceReply = await sendWithRetry(s, coherenceSystemPrompt(c.name1), coherenceUserPrompt({
                 card: numberAfter(after, likely), title: card.title, storyDate: job.storyDate, days: job.days,
@@ -742,6 +775,23 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
             console.error(LOG, err);
             result.coherence = { ran: true, failed: err?.message || String(err) };
         }
+    }
+    // When the entry for the player character is over its size, its history lines nothing else on the card refers to
+    // are offered as removals, unticked.
+    try {
+        const ticked = result.ops.filter(o => !o.invalid && !o.found?.length);
+        const size = sizeWarnings(applyOps(content, ticked), { tier: tier.tier, limit: tier.limit, personaNames, share: Number(s.entryShare) || 0 });
+        if (size.entryCap && size.entryTokens > size.entryCap) {
+            const touched = new Set(result.ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
+            const idx = unreferencedHistory(content, personaNames, card.names || []).filter(i => !touched.has(i));
+            if (idx.length) {
+                let next = Math.max(0, ...result.ops.map(o => o.id)) + 1;
+                const extra = resolveOps(content, idx.map(i => ({ id: next++, type: 'remove', line: i + 1, find: null, text: '', reason: 'Nothing else on the card refers to this history line.', source: 'history' })), ranges, { dates });
+                result.ops.push(...extra.filter(o => !o.invalid));
+            }
+        }
+    } catch (err) {
+        console.warn(LOG, 'history suggestions', err);
     }
     renderOpsReview(job, result, parsed, block, { took: elapsed, logInfo: { key: plan.key, appliedTo: log.lines.length, newLines }, edited });
 }
@@ -800,8 +850,9 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     for (const op of broken) op.found = [{ kind: 'placement', text: op.invalid }];
     // Rule breaks the code finds (a chain of dates, a clock time, a wrong day label…) go to the fix step too.
     const personaNames = nameVariants(c.name1 || '');
+    const retold = retellings(firstOps, [...(job.card.names || []), ...personaNames]);
     for (const op of live) {
-        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original });
+        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
         if (w.problems.length) op.codeProblems = w.problems;
     }
     const flagged = [...live.filter(op => op.found?.length || op.codeProblems?.length), ...broken];
@@ -954,8 +1005,9 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const tookText = () => (typeof took === 'function' ? took() : took);
     const personaNames = nameVariants(ctx().name1 || '');
     const ignoreNames = [...(card.names || []), ...personaNames];
+    const retold = retellings(result.ops, ignoreNames);
     const items = result.ops.filter(op => op.invalid !== 'It leaves the line as it is.' && !(op.source === 'dates' && op.invalid)).map((op) => {
-        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original });
+        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
         const problems = (op.found || []).length > 0;
         return { op, baseWarnings: w.warnings, problems: w.problems, accept: !op.invalid && !w.untick && !problems };
     });
@@ -1098,10 +1150,12 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'missing') notes.push('Added after the check found a notebook line the card didn\'t hold.');
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
+            if (op.source === 'history') notes.push('Offered because the entry for the player character is over its size.');
             if (op.indentFit) notes.push('Indented like the first item of its list.');
             if (op.coherence) notes.push(`Tidied in the final read of the card${op.coherence.reason ? `: ${op.coherence.reason}` : '.'}`);
             html += `<div class="cu-item${op.invalid ? ' cu-invalid' : ''}">
                 <label class="checkbox_label"><input type="checkbox" data-accept="${i}"${it.accept ? ' checked' : ''}${op.invalid ? ' disabled' : ''}><b>${esc(opHead(op))}</b></label>
+                ${op.sourceText ? `<div class="cu-muted cu-source"><b>Source:</b> ${esc(op.sourceText)}</div>` : ''}
                 ${op.reason ? `<div class="cu-muted">${esc(op.reason)}</div>` : ''}
                 ${notes.map(n => `<div class="cu-muted">${esc(n)}</div>`).join('')}
                 ${warnings.map(w => `<div class="cu-warn">${esc(w)}</div>`).join('')}
@@ -1121,7 +1175,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (!value.trim()) return;
             it.op.result = value.split('\n');
             if (it.op.found?.length) it.editedAfterCheck = true;
-            const w = opWarnings({ ...it.op, find: null }, { personaNames, dates: job.dates, original: job.original });
+            const w = opWarnings({ ...it.op, find: null }, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
             it.baseWarnings = w.warnings;
             it.problems = w.problems;
             render();
@@ -1219,7 +1273,7 @@ async function runNewCard(person, worlds, cards, s, block, status, signal, count
                 const lastDate = firstMsg && firstMsg.from > 0 ? storyDateFrom(c.chat, firstMsg.from - 1) : '';
                 const reply = await sendWithRetry(s, sys, logUserPrompt({ name: person.name, names, text: chunk.text, lastDate }), { signal, reasoning: s.logThinking });
                 done++;
-                return parseLog(reply);
+                return checkLogLines(parseLog(reply), chunk.items);
             }), PARALLEL);
             for (const p of parts) log.push(...p);
         } catch (err) {

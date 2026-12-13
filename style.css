@@ -218,3 +218,11 @@
     width: 100%;
     font-size: 0.85em;
 }
+
+/* 0.12.0: the source a change rests on, shown under it in the review (never saved). */
+.cu-source {
+    white-space: pre-wrap;
+    border-left: 2px solid var(--SmartThemeBorderColor, #888);
+    padding-left: 6px;
+    margin: 2px 0;
+}

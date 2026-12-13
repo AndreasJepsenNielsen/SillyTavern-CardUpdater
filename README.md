@@ -92,6 +92,9 @@ Each card is done in two steps, so no single request is huge:
 The log is kept in the chat. Next time only the story after the last read is used, and only log lines that aren't
 in the card yet go to the update. If reading fails partway, nothing is added to the log, so the next run starts
 from the same place. **Rebuild the ticked cards' logs from the start of the story** starts a card over.
+**Read the story again since the ticked cards were last saved** reads the story again from the message where each
+card was last saved; the log lines the card doesn't hold yet are read again (use it to redo an update you didn't
+save).
 **Update from the ticked cards' whole log again** is for a card you restored or edited by hand: the update uses
 every logged line, also the ones already marked as done, without reading the story again.
 
@@ -292,6 +295,34 @@ card. Turn it off with **Read the whole card at the end**.
 If the model you use for updating isn't up to these two steps, set **Model for updating and tightening** to a
 bigger one (GLM 5.3 instead of GLM 5.3 Flash); reading the story keeps the cheaper model.
 
+## Sources
+
+Every log line ends with the numbers of the messages it comes from ("(#412)"), or "(summary)", and gives words
+people said in quotes exactly as the message has them. Each quote is looked up in the story part it came from: a
+quote that isn't there gets **[quote not found]** on the line, and a line with no number **[no source]**. Neither
+can back a change.
+
+Every change opens with its **source**: the log lines it rests on, copied word for word (the rewrite of how they
+are with you quotes the scene lines with their numbers). The review shows the source under each change; it is never
+saved into the card. The code then checks each change, and anything it finds goes to the fix step and comes unticked
+if it is still there:
+
+- no source, or a source that isn't in the log;
+- a Knows line from your words without your words quoted in the source;
+- a behaviour line (Speech, Wants, Personality, Small Habits, Intimacy, Ordinary Day) whose source shows one day
+  only, unless the character's own words say it is theirs ("I always…", "I want…");
+- a number, count or time the source doesn't have;
+- a Now line with a date, or that reads as a chain of events;
+- a running verdict ("kept writing", "has not stopped");
+- a count of messages ("seven texts") instead of the days;
+- the newest event retold in more than two places outside Shared history.
+
+A list line written without the "- " the lines around it have gets it back, with a note. The rewrite of how they
+are with you gets its flagged lines back once, since the fix step works from the log.
+
+The code can check that a quote exists, not that the line means what the quote says: the check pass compares the
+line with its source for that, and you see both side by side.
+
 ## The check pass and the fix
 
 The check reads every change, also those from the pass for lines no longer true. It reads each change's whole new
@@ -334,7 +365,9 @@ or else comes from its size before its first update in this chat: up to about 90
 up to about 2,300 supporting (warning at 1,800), anything larger lead, with the warning at **Lead card warning at**
 (7,000 tokens by default; the template's 5,000 for a lead is a minimum, not a ceiling; 0 turns it off). The list
 and the review show the card against its warning size, and the review also warns when the entry for your persona
-passes **Persona entry warning at** (30% of the card's limit by default). Updates are told the card's size and
+passes **Persona entry warning at** (30% of the card's limit by default). The entry is the RELATIONSHIPS heading
+that starts with your persona's name, whatever follows in brackets; when none is found, the review says so. When the
+entry is over, its Shared history lines that nothing else on the card refers to are offered as removals, unticked. Updates are told the card's size and
 that limit: an update may not take a card over it, and a card that is already over still gets every lasting fact,
 as short as it can be. They
 also say each thing once (anything with your persona only in the entry for you, events in HISTORY, Knowledge only

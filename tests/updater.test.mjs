@@ -700,7 +700,7 @@ test('0.6: fix prompt lists every change, what the check found and the stale lin
 
 test('0.6: update prompt asks for a change list with find for long lines and line spans', () => {
     const sys = U.systemPrompt('Leon');
-    assert.ok(sys.includes('<change type="edit" line="57">\n<find>') && sys.includes('<change type="add" after="80">') && sys.includes('<change type="remove" line="12">'));
+    assert.ok(sys.includes('<change type="edit" line="57">\n<source>') && sys.includes('<change type="add" after="80">') && sys.includes('<change type="remove" line="12">'));
     assert.ok(sys.includes('Use this for any line longer than about thirty words'));
     assert.ok(sys.includes('Read every line of the card against the log'));
     assert.ok(sys.includes('that something was unannounced'));
@@ -1529,4 +1529,178 @@ test('0.11: the size check warns by tier and never cuts', () => {
     assert.equal(w.warnings.length, 2, JSON.stringify(w));
     assert.ok(w.warnings[0].startsWith('Over the minor card warning of 100 tokens') && w.warnings[1].startsWith('The entry for Sam is ≈'));
     assert.deepEqual(U.sizeWarnings(MAYA, { tier: 'lead', limit: 0, personaNames: ['Sam'] }).warnings, []);
+});
+
+// ---------------------------------------------------------------- 0.12.0: sources first, and the checks on them
+
+const SRC_CARD = `JULES — Lead character
+
+PERSONALITY
+1. Alone: paints.
+
+SPEECH AND VOICE
+Cool and low.
+
+RELATIONSHIPS
+
+ELLIS
+- Now: kept by him.
+- Wants: the money.
+- Shared history:
+  - Day 30 - Thursday 12 June: dinner.
+
+LEON (the man in the other apartment on her floor)
+- Now: neighbours.
+- Speech: plain questions.
+- Knows:
+  - plays poker (him, Day 2 - Sunday 18 May).
+- Shared history:
+  - Day 2 - Sunday 18 May: met in the hall.
+
+CONTRADICTIONS
+- Says one thing.
+- Does another.`;
+
+const SRC_CHAT = [
+    { is_user: false, name: 'Narrator', mes: '[ 🕰️ 09:00 PM | 🗓️ Day 38 - Friday 20 June | 📍 Hall ]\nJules says, "I always text first when I want something."' },
+    { is_user: true, name: 'Leon', mes: 'I say "Leave Sofia out of this, I\'m asking about you."' },
+    { is_user: false, name: 'Narrator', mes: '[ 🕰️ 09:00 PM | 🗓️ Day 39 - Saturday 21 June | 📍 Hall ]\nJules texts Ellis, "It\'s over."' },
+];
+
+const SRC_LOG = [
+    '- Day 38 - Friday 20 June: Jules said "I always text first when I want something." (#0)',
+    '- Day 39 - Saturday 21 June: Leon said "Leave Sofia out of this, I\'m asking about you." (#1)',
+    '- Day 39 - Saturday 21 June: Jules texted Ellis "It\'s over." (#2)',
+];
+
+const SRC = { log: SRC_LOG, extra: [], chat: SRC_CHAT };
+const srcOp = (o) => U.resolveOps(SRC_CARD, [{ id: 1, find: null, source: 'update', ...o }], U.updatableRanges(SRC_CARD))[0];
+
+test('0.12.0: log lines without a message number, or with a quote the story part doesn\'t have, are marked', () => {
+    const items = [{ kind: 'message', from: 1, to: 1, text: '[#1] Leon: I say "Leave Sofia out of this, I\'m asking about you."' }, { kind: 'summary', from: -1, to: -1, text: 'They argued in the hall.' }];
+    const out = U.checkLogLines([
+        '- Day 39: Leon said "Leave Sofia out of this, I\'m asking about you." (#1)',
+        '- Day 39: Leon said "Sofia is off the table." (#1)',
+        '- Day 39: they argued in the hall.',
+        '- Day 38: they argued. (summary)',
+    ], items);
+    assert.equal(out[0], '- Day 39: Leon said "Leave Sofia out of this, I\'m asking about you." (#1)');
+    assert.ok(out[1].endsWith('[quote not found]'));
+    assert.ok(out[2].endsWith('[no source]'));
+    assert.equal(out[3], '- Day 38: they argued. (summary)');
+    assert.deepEqual(U.quotesIn('she said "one... two words here" and "ok"'), ['two words here']);
+});
+
+test('0.12.0: the log prompt asks for message numbers and exact words; changes open with their source', () => {
+    const log = U.logSystemPrompt('Jules', 'Leon');
+    assert.ok(log.includes('End every line with the numbers of the messages it comes from') && log.includes('never reworded inside the quotes'));
+    const sys = U.systemPrompt('Leon');
+    assert.ok(sys.includes('Write the <source> first') && sys.includes('<source>the log lines this change rests on'));
+    assert.ok(sys.includes('needs log lines from two different days in its source'));
+    const p = U.portraitSystemPrompt('Leon');
+    assert.ok(p.includes('Now carries no date') && p.includes('<source>the scene lines it rests on'));
+    assert.ok(U.coherenceSystemPrompt('Leon').includes('A sentence that doesn\'t read') && U.coherenceSystemPrompt('Leon').includes('never split one line of a list into two'));
+    assert.ok(U.opsCheckSystemPrompt('Leon').includes('what its SOURCE says'));
+    const [op] = U.parseOps('<change type="edit" line="3"><source>- Day 39: x (#2)</source><new>y</new></change>').ops;
+    assert.equal(op.sourceText, '- Day 39: x (#2)');
+    assert.ok(U.describeOp({ ...op, id: 1, result: ['y'], oldLine: 'x' }).includes('SOURCE: - Day 39: x (#2)'));
+});
+
+test('0.12.0: a change with no source, or a source not in the log, is a problem', () => {
+    const none = srcOp({ type: 'edit', line: 13, text: '- Wants: out.' });
+    assert.ok(U.opWarnings(none, { src: SRC }).problems.some(p => p.startsWith('No source quoted')));
+    const made = srcOp({ type: 'edit', line: 13, text: '- Wants: out.', sourceText: '- Day 39 - Saturday 21 June: Jules told Ellis she wants out. (#2)' });
+    assert.ok(U.opWarnings(made, { src: SRC }).problems.some(p => p.startsWith('Source not in the log')));
+    const marked = srcOp({ type: 'edit', line: 13, text: '- Wants: out.', sourceText: '- Day 39: Jules said "never again". (#2) [quote not found]' });
+    assert.ok(U.opWarnings(marked, { src: { ...SRC, log: [...SRC_LOG, '- Day 39: Jules said "never again". (#2) [quote not found]'] } }).problems.some(p => p.includes('[quote not found]')));
+    const dates = srcOp({ type: 'edit', line: 4, text: '1. Alone: paints.', sourceText: '' });
+    assert.ok(dates.invalid, 'an edit that changes nothing is invalid, not checked');
+    assert.deepEqual(U.opWarnings({ ...srcOp({ type: 'edit', line: 13, text: '- Wants: out.' }), source: 'coherence' }, { src: SRC }).problems, [], 'the final read adds no facts and needs no source');
+});
+
+test('0.12.0: a Knows line from his words needs his words quoted', () => {
+    const bad = srcOp({ type: 'add', line: 21, text: '  - Sofia is back off the table (him, Day 39 - Saturday 21 June).', sourceText: '- Day 39 - Saturday 21 June: Jules texted Ellis "It\'s over." (#2)' });
+    assert.ok(U.opWarnings(bad, { src: SRC, personaNames: ['Leon'] }).problems.some(p => p.startsWith('A Knows line from his words')));
+    const good = srcOp({ type: 'add', line: 21, text: '  - wants her answer about herself, not about Sofia (him, Day 39 - Saturday 21 June).', sourceText: SRC_LOG[1] });
+    assert.ok(!U.opWarnings(good, { src: SRC, personaNames: ['Leon'] }).problems.some(p => p.startsWith('A Knows line from his words')));
+});
+
+test('0.12.0: a behaviour line from one day is a problem unless it is the character\'s own words', () => {
+    const one = srcOp({ type: 'edit', line: 19, text: '- Speech: when he counts her nights she counts his, out loud and exact.', sourceText: SRC_LOG[2] });
+    assert.ok(U.opWarnings(one, { src: SRC }).problems.some(p => p.startsWith('From one day only (Day 39)')));
+    const two = srcOp({ type: 'edit', line: 19, text: '- Speech: texts first when she wants something, and says so plainly.', sourceText: `${SRC_LOG[0]}\n${SRC_LOG[2]}` });
+    assert.ok(!U.opWarnings(two, { src: SRC }).problems.some(p => p.startsWith('From one day')));
+    const own = srcOp({ type: 'edit', line: 13, text: '- Wants: to text first whenever she wants something from him.', sourceText: SRC_LOG[0] });
+    assert.ok(!U.opWarnings(own, { src: SRC }).problems.some(p => p.startsWith('From one day')), 'her own words saying it is hers are enough');
+    const small = srcOp({ type: 'edit', line: 19, text: '- Speech: plain questions, short.', sourceText: SRC_LOG[2] });
+    assert.ok(!U.opWarnings(small, { src: SRC }).problems.some(p => p.startsWith('From one day')), 'an edit that adds almost nothing is not a new behaviour');
+});
+
+test('0.12.0: a number or time the source doesn\'t have is a problem', () => {
+    const op = srcOp({ type: 'add', line: 15, text: '  - Day 39 - Saturday 21 June: texted Ellis it is over, with dinner at eight set.', sourceText: SRC_LOG[2] });
+    const w = U.opWarnings(op, { src: SRC });
+    assert.ok(w.problems.some(p => p.startsWith('"eight" isn\'t in its source')));
+    assert.ok(!w.problems.some(p => /"39"|"21"/.test(p)), 'numbers inside the date label don\'t count');
+});
+
+test('0.12.0: Now with a date or a chain of events, running verdicts and message counts are problems', () => {
+    const dated = srcOp({ type: 'edit', line: 18, text: '- Now: together since the hall; on Day 39 she told him the truth.', sourceText: SRC_LOG[1] });
+    assert.ok(U.opWarnings(dated).problems.some(p => p.startsWith('Now has a date')));
+    const chain = srcOp({ type: 'edit', line: 18, text: '- Now: She kept writing through his silence. She has owned it. She has asked him to stay.', sourceText: SRC_LOG[1] });
+    const cw = U.opWarnings(chain).problems;
+    assert.ok(cw.some(p => p.startsWith('Now reads as a chain of events')) && cw.some(p => p.startsWith('Running verdict: "kept writing"')));
+    const count = srcOp({ type: 'edit', line: 13, text: '- Wants: him; she sent seven texts in two sittings.', sourceText: SRC_LOG[2] });
+    assert.ok(U.opWarnings(count).problems.some(p => p.startsWith('Counts messages: "seven texts"')));
+    const fine = srcOp({ type: 'edit', line: 18, text: '- Now: together; she is scared of losing him.', sourceText: SRC_LOG[1] });
+    assert.deepEqual(U.opWarnings(fine).problems, []);
+});
+
+test('0.12.0: an event retold in more than two places is a problem on each retelling', () => {
+    const card = SRC_CARD;
+    const ranges = U.updatableRanges(card);
+    const ops = U.resolveOps(card, [
+        { id: 1, type: 'add', line: 15, find: null, text: '  - Day 39 - Saturday 21 June: texted Ellis that the arrangement is finished.', source: 'update' },
+        { id: 2, type: 'edit', line: 13, find: null, text: '- Wants: out of the arrangement, finished since she texted him.', source: 'update' },
+        { id: 3, type: 'edit', line: 12, find: null, text: '- Now: she texted him on Day 39.', source: 'update' },
+        { id: 4, type: 'edit', line: 4, find: null, text: '1. Alone: paints; the arrangement she texted finished.', source: 'update' },
+        { id: 5, type: 'edit', line: 18, find: null, text: '- Now: neighbours; she texted Ellis the arrangement is finished.', source: 'update' },
+    ], ranges);
+    const r = U.retellings(ops, ['Jules', 'Leon']);
+    assert.ok(r.has(2) && r.has(3) && r.has(5) && !r.has(1), [...r.entries()].join(' | '));
+    assert.ok(r.get(3).startsWith('Retells the Day 39 event, also in'));
+    assert.equal(U.retellings(ops.slice(0, 3), ['Jules', 'Leon']).size, 0, 'two places are allowed');
+});
+
+test('0.12.0: a list line written without its "- " gets it back', () => {
+    const card = SRC_CARD;
+    const ranges = U.editableRanges(card);
+    const [split] = U.resolveOps(card, [{ id: 1, type: 'edit', line: 26, find: null, text: '- Says one thing.\nSays it twice.', source: 'coherence' }], ranges);
+    assert.deepEqual(split.result, ['- Says one thing.', '- Says it twice.']);
+    assert.ok(split.bulletFit && U.opWarnings(split).warnings.includes('Put back the "- " the lines around it have.'));
+    const [added] = U.resolveOps(card, [{ id: 1, type: 'add', line: 26, find: null, text: 'Means a third.', source: 'update' }], ranges);
+    assert.deepEqual(added.result, ['- Means a third.']);
+    const [para] = U.resolveOps(card, [{ id: 1, type: 'edit', line: 7, find: null, text: 'Cool, low and slow.', source: 'update' }], ranges);
+    assert.ok(!para.bulletFit, 'a paragraph section stays a paragraph');
+});
+
+test('0.12.0: the persona entry is found by the name at the start of its heading, and a missing one is said', () => {
+    const lines = SRC_CARD.split('\n');
+    const entry = [...U.personaEntryLines(SRC_CARD, ['Leon Kennedy', 'Leon'])].map(i => lines[i].trim());
+    assert.ok(entry.includes('- Now: neighbours.') && !entry.includes('- Now: kept by him.'));
+    const long = SRC_CARD.replace('LEON (the man in the other apartment on her floor)', `LEON (${'the man in the other apartment on her floor, '.repeat(4)}who plays cards)`);
+    assert.ok([...U.personaEntryLines(long, ['Leon'])].map(i => long.split('\n')[i].trim()).includes('- Now: neighbours.'));
+    const none = U.sizeWarnings(SRC_CARD, { tier: 'lead', limit: 7000, personaNames: ['Marcus'], share: 30 });
+    assert.ok(none.warnings.some(w => w.startsWith('Couldn\'t find the entry for Marcus')) && !none.entryFound);
+    const big = SRC_CARD.replace('- Now: neighbours.', `- Now: ${'neighbours who talk in the hall. '.repeat(40)}`);
+    const w = U.sizeWarnings(big, { tier: 'lead', limit: 1000, personaNames: ['Leon'], share: 30 });
+    assert.ok(w.entryFound && w.warnings.some(x => x.includes('over 30% of the card\'s limit')));
+});
+
+test('0.12.0: history lines nothing else on the card refers to are found, and come unticked', () => {
+    const card = SRC_CARD.replace('  - Day 2 - Sunday 18 May: met in the hall.', '  - Day 2 - Sunday 18 May: met in the hall.\n  - Day 12 - Wednesday 28 May: doesn\'t drink around people.').replace('1. Alone: paints.', '1. Alone: paints in the hall.');
+    const idx = U.unreferencedHistory(card, ['Leon'], ['Jules']);
+    const lines = card.split('\n');
+    assert.deepEqual(idx.map(i => lines[i].trim()), ['- Day 12 - Wednesday 28 May: doesn\'t drink around people.']);
+    const [rm] = U.resolveOps(card, idx.map(i => ({ id: 9, type: 'remove', line: i + 1, find: null, text: '', source: 'history' })), U.updatableRanges(card));
+    assert.ok(U.opWarnings(rm).untick);
 });
