@@ -9,7 +9,7 @@ import {
     matchRange, lineDiff, checkUpdate, markNewLines, stripNewMarks, lostOriginalLines, tightenSystemPrompt, tightenUserPrompt,
     checkSystemPrompt, checkUserPrompt, parseCheck, findRepeats, lineLabels,
     numberCard, sectionSpans, parseOps, resolveOps, applyOps, normalizeLogLines, opsCheckSystemPrompt, opsCheckUserPrompt,
-    parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff,
+    parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet,
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
     canonOp, uncardedPeople, spokenLines, cardOutline, newCardSystemPrompt, newCardUserPrompt, newCardCheckSystemPrompt,
     newCardCheckUserPrompt, parseCardCheck, newCardFixUserPrompt, parseNewCard, newCardWarnings,
@@ -17,10 +17,10 @@ import {
     coherenceUserPrompt, applyCoherence,
 } from './updater.js';
 import { CARD_TEMPLATE } from './template.js';
-import { send, testConnection, summaryceptionConnection, ModelError, ThinkingRequiredError } from './connection.js';
+import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.10.0'; // keep in step with manifest.json
+const VERSION = '0.11.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -34,6 +34,7 @@ const DEFAULTS = Object.freeze({
     apiModel: '',
     maxTokens: 32000,
     temperature: 0.8,
+    bodyParams: '', // extra fields for every direct request, YAML or JSON, like SillyTavern's Include Body Parameters
     logThinking: 'medium', // low thinking mixed up who did what
     updateThinking: 'high',
     checkThinking: 'medium',
@@ -43,7 +44,8 @@ const DEFAULTS = Object.freeze({
     sweepDrafts: true, // one pass over every line for what is no longer true
     portraitDrafts: true, // rewrite how the character is with the player character, whole, from the scenes
     coherenceDrafts: true, // a last read of the whole card as it will be, for splices and clashes
-    cardLimit: 5000, // tokens; the template's limit for a lead
+    cardLimit: 7000, // tokens; a lead card over this gets a warning (the template's lead size, 5000, is a minimum, not a ceiling)
+    entryShare: 30, // %; the entry for the persona over this share of the card's limit gets a warning
     profileId: '',
     firstRunMessages: 0, // without a Summaryception summary, the first run reads the last N messages (0 = all)
     sections: Object.fromEntries(UPDATABLE.map(([k]) => [k, true])),
@@ -64,7 +66,7 @@ function settings() {
         if (s[k] === undefined) s[k] = typeof v === 'object' ? structuredClone(v) : v;
     }
     for (const [k] of UPDATABLE) if (s.sections[k] === undefined) s.sections[k] = true;
-    if (firstLoad) s.settingsVersion = 5;
+    if (firstLoad) s.settingsVersion = 6;
     if ((s.settingsVersion || 1) < 2) {
         // 0.5 was the first default; GLM's reasoning models loop more easily that low.
         if (s.temperature === 0.5) s.temperature = 0.8;
@@ -86,6 +88,13 @@ function settings() {
         if (s.updateThinking === 'medium') s.updateThinking = 'high';
         s.settingsVersion = 5;
     }
+    if (s.settingsVersion < 6) {
+        // Thinking is never turned off (full GLM refuses it), and the size check only flags real bloat.
+        if (s.cardLimit === 5000) s.cardLimit = 7000;
+        delete s.thinkingRequired;
+        s.settingsVersion = 6;
+    }
+    for (const k of ['logThinking', 'updateThinking', 'checkThinking']) if (!THINKING_LEVELS.includes(s[k])) s[k] = 'medium';
     return s;
 }
 
@@ -141,7 +150,8 @@ async function loadCards(worlds) {
             if (!e || typeof e.content !== 'string' || !looksLikeCard(e.content)) continue;
             const names = cardNames(e);
             const title = String(e.comment || (names[0] ? titleCase(names[0]) : `Entry ${uid}`));
-            cards.push({ world, uid: String(uid), title, names, disabled: !!e.disable, tokens: approxTokens(e.content.length) });
+            const tier = cardTier(getOriginal(`${world}|${uid}`) ?? e.content, settings().cardLimit);
+            cards.push({ world, uid: String(uid), title, names, disabled: !!e.disable, tokens: approxTokens(e.content.length), tier });
         }
     }
     return cards;
@@ -269,18 +279,9 @@ function planText(card, plan, relog = false) {
 
 /** Sends once, and once more if the model got stuck or ran out of tokens. */
 async function sendWithRetry(s, system, user, opts) {
-    // Models that can't think "off" (remembered per model) get Low instead.
-    const modelName = opts.model || s.apiModel;
-    if (opts.reasoning === 'off' && s.thinkingRequired?.[modelName]) opts = { ...opts, reasoning: 'low' };
     try {
         return await send(s, system, user, opts);
     } catch (err) {
-        if (err instanceof ThinkingRequiredError) {
-            s.thinkingRequired = { ...(s.thinkingRequired || {}), [modelName]: true };
-            save();
-            toastr.info(`${modelName} can't have thinking off, so Low is used for it.`, 'Card Updater');
-            return sendWithRetry(s, system, user, { ...opts, reasoning: 'low' });
-        }
         if (opts.signal?.aborted || !(err instanceof ModelError) || !err.retryable) throw err;
         console.warn(LOG, 'retrying after:', err.message);
         if (opts.onRetry) opts.onRetry(err);
@@ -397,7 +398,7 @@ async function openUpdater() {
                 const log = getLog(`${card.world}|${card.uid}`);
                 const seen = card.mentions ? `in ${card.mentions} line${card.mentions === 1 ? '' : 's'} of the story` : 'not in the story';
                 const logged = log && Number.isInteger(log.coveredTo) ? ` · logged up to message #${log.coveredTo}` : '';
-                html += `<label class="checkbox_label cu-card"><input type="checkbox" data-card="${i}"><span>${esc(card.title)}</span><span class="cu-muted">≈${card.tokens.toLocaleString()} tokens${card.tokens > (Number(s.cardLimit) || Infinity) ? ' (over the limit)' : ''} · ${seen}${logged}${card.disabled ? ' · disabled entry' : ''}</span></label>`;
+                html += `<label class="checkbox_label cu-card"><input type="checkbox" data-card="${i}"><span>${esc(card.title)}</span><span class="cu-muted">≈${card.tokens.toLocaleString()} tokens${card.tier?.limit && card.tokens > card.tier.limit ? ` (${card.tier.tier} card, over ${card.tier.limit.toLocaleString()})` : ''} · ${seen}${logged}${card.disabled ? ' · disabled entry' : ''}</span></label>`;
             }
         }
         root.find('.cu-cards').html(html);
@@ -576,6 +577,13 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
     const targets = portraitTargets(content, personaNames);
     const targetIdx = new Set([...targets.fields, ...targets.general].map(x => x.index));
     const portraitOn = !!s.portraitDrafts && targetIdx.size > 0;
+    // The card before its first update in this chat: an edit that cuts the author's words is a problem. The entry
+    // for the player character is written in play, so it doesn't count.
+    const originalText = getOriginal(plan.key) ?? content;
+    const original = originalLineSet(originalText);
+    const contentLines = content.split(/\r?\n/);
+    for (const i of personaEntryLines(content, personaNames)) original.delete(contentLines[i].trim());
+    const tier = cardTier(originalText, s.cardLimit);
     const job = {
         card, content, ranges, dates,
         days: storyDaysNote(dates),
@@ -586,7 +594,8 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
         notebook: notebookLines(c.chat, card.names),
         storyDate: storyDateFrom(c.chat),
         tokens: approxTokens(content.length),
-        limit: Number(s.cardLimit) || 0,
+        limit: tier.limit,
+        tier, original,
     };
     const progress = what => ({ contentChars, reasoningChars }) => status.text(`${card.title} (${counter}): ${what}… ${elapsed()} · thinking ${reasoningChars.toLocaleString()} chars · writing ${contentChars.toLocaleString()} chars`);
     status.text(`${card.title} (${counter}): updating the card from ${job.log.length} log lines…`);
@@ -709,7 +718,7 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
         status.text(`${card.title} (${counter}): reading the whole card as it will be…`);
         try {
             // Only the changes that come ticked: a change the check flagged shouldn't bend other lines to agree with it.
-            const likely = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates }).untick);
+            const likely = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates, original: job.original }).untick);
             const after = cardAfter(content, likely);
             const coherenceReply = await sendWithRetry(s, coherenceSystemPrompt(c.name1), coherenceUserPrompt({
                 card: numberAfter(after, likely), title: card.title, storyDate: job.storyDate, days: job.days,
@@ -792,7 +801,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     // Rule breaks the code finds (a chain of dates, a clock time, a wrong day label…) go to the fix step too.
     const personaNames = nameVariants(c.name1 || '');
     for (const op of live) {
-        const w = opWarnings(op, { personaNames, dates: job.dates });
+        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original });
         if (w.problems.length) op.codeProblems = w.problems;
     }
     const flagged = [...live.filter(op => op.found?.length || op.codeProblems?.length), ...broken];
@@ -946,7 +955,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const personaNames = nameVariants(ctx().name1 || '');
     const ignoreNames = [...(card.names || []), ...personaNames];
     const items = result.ops.filter(op => op.invalid !== 'It leaves the line as it is.' && !(op.source === 'dates' && op.invalid)).map((op) => {
-        const w = opWarnings(op, { personaNames, dates: job.dates });
+        const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original });
         const problems = (op.found || []).length > 0;
         return { op, baseWarnings: w.warnings, problems: w.problems, accept: !op.invalid && !w.untick && !problems };
     });
@@ -1044,15 +1053,29 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     }
 
     const chosen = () => items.filter(it => it.accept && !it.op.invalid).map(it => it.op);
-    const sizeLine = () => {
-        const limit = Number(settings().cardLimit) || 0;
+    const sizeLine = (afterText) => {
+        const { tier, limit } = job.tier || cardTier(content, settings().cardLimit);
         const a = approxTokens(content.length);
-        const b = approxTokens(applyOps(content, chosen()).length);
-        return `<div class="cu-muted">Card size: ≈${a.toLocaleString()} → ≈${b.toLocaleString()} tokens with the ticked changes${limit ? ` (limit ${limit.toLocaleString()})` : ''}.</div>`;
+        const size = sizeWarnings(afterText, { tier, limit, personaNames, share: Number(settings().entryShare) || 0 });
+        return `<div class="cu-muted">Card size: ≈${a.toLocaleString()} → ≈${size.tokens.toLocaleString()} tokens with the ticked changes (${tier} card${limit ? `, warning at ${limit.toLocaleString()}` : ''}).</div>${size.warnings.map(w => `<div class="cu-warn">${esc(w)} Nothing is cut; Tighten can shorten it.</div>`).join('')}`;
     };
     const render = () => {
-        const after = applyOps(content, chosen());
-        let html = `${head}<div class="cu-size">${sizeLine()}</div>`;
+        const picked = chosen();
+        const after = applyOps(content, picked);
+        // Lines in one entry or section that say much the same, or a field label twice in one entry.
+        const repeats = nearRepeats(cardAfter(content, picked), ignoreNames);
+        const repeatWarnings = new Map();
+        for (const r of repeats) {
+            const text = r.kind === 'label'
+                ? `"${r.label}:" appears twice in ${r.where}.`
+                : `Says much the same as another line in ${r.where}: "${r.excerpt.slice(0, 160)}${r.excerpt.length > 160 ? '…' : ''}"`;
+            for (const id of r.ops) {
+                if (!repeatWarnings.has(id)) repeatWarnings.set(id, []);
+                repeatWarnings.get(id).push(text);
+            }
+        }
+        const repeatHead = repeats.length ? `<div class="cu-warn">${repeats.length} place${repeats.length === 1 ? '' : 's'} where two lines in one entry or section say much the same, or a field label appears twice (marked below).</div>` : '';
+        let html = `${head}<div class="cu-size">${sizeLine(after)}</div>${repeatHead}`;
         let group = null;
         items.forEach((it, i) => {
             const op = it.op;
@@ -1064,7 +1087,9 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             for (const f of (op.found || []).filter(x => x.text !== op.invalid)) warnings.push(`${it.editedAfterCheck ? '(checked before your edit) ' : ''}${FOUND_TEXT[f.kind] || f.kind}: ${f.text.slice(0, 300)}`);
             if (op.disputed) warnings.push(`The updater disagrees with the check: ${op.disputed.slice(0, 300)}`);
             warnings.push(...it.baseWarnings);
-            if (op.kind !== 'canon') for (const r of opRepeats(op, after, ignoreNames)) warnings.push(`Much like ${r.where}: "${r.excerpt.slice(0, 160)}${r.excerpt.length > 160 ? '…' : ''}"`);
+            const much = op.kind === 'canon' ? [] : opRepeats(op, after, ignoreNames);
+            for (const r of much) warnings.push(`Much like ${r.where}: "${r.excerpt.slice(0, 160)}${r.excerpt.length > 160 ? '…' : ''}"`);
+            for (const t of repeatWarnings.get(op.id) || []) if (!much.length || t.startsWith('"')) warnings.push(t);
             const notes = [];
             if (op.fixed && op.firstFound?.length) notes.push(`Fixed after the check (${op.firstFound.map(f => FOUND_TEXT[f.kind] || f.kind).join(', ').toLowerCase()}).`);
             if (op.source === 'stale') notes.push('Added after the check found the line no longer true.');
@@ -1073,6 +1098,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'missing') notes.push('Added after the check found a notebook line the card didn\'t hold.');
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
+            if (op.indentFit) notes.push('Indented like the first item of its list.');
             if (op.coherence) notes.push(`Tidied in the final read of the card${op.coherence.reason ? `: ${op.coherence.reason}` : '.'}`);
             html += `<div class="cu-item${op.invalid ? ' cu-invalid' : ''}">
                 <label class="checkbox_label"><input type="checkbox" data-accept="${i}"${it.accept ? ' checked' : ''}${op.invalid ? ' disabled' : ''}><b>${esc(opHead(op))}</b></label>
@@ -1095,7 +1121,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (!value.trim()) return;
             it.op.result = value.split('\n');
             if (it.op.found?.length) it.editedAfterCheck = true;
-            const w = opWarnings({ ...it.op, find: null }, { personaNames, dates: job.dates });
+            const w = opWarnings({ ...it.op, find: null }, { personaNames, dates: job.dates, original: job.original });
             it.baseWarnings = w.warnings;
             it.problems = w.problems;
             render();
@@ -1391,7 +1417,7 @@ async function runTighten(card, kinds, s, block, status, signal, counter, includ
     let reply;
     try {
         reply = await sendWithRetry(s, tightenSystemPrompt(c.name1, { original: includeOriginal }), tightenUserPrompt({
-            card: marked.text, title: card.title, sections: ranges.map(r => r.title), tokens, limit: Number(s.cardLimit) || 0,
+            card: marked.text, title: card.title, sections: ranges.map(r => r.title), tokens, limit: cardTier(original ?? content, s.cardLimit).limit,
             days: storyDaysNote(storyDates(c.chat)),
         }), {
             signal,
@@ -1523,10 +1549,10 @@ async function renderReview(card, content, ranges, parsed, storyDate, block, too
     const sizeLine = () => {
         const chosen = all.filter(it => it.accept);
         const after = chosen.length ? applyReplacements(content, chosen.map(it => ({ start: it.range.start, end: it.range.end, body: it.newBody }))) : content;
-        const limit = Number(settings().cardLimit) || 0;
+        const { tier, limit } = cardTier(opts.original ?? content, settings().cardLimit);
         const a = approxTokens(content.length);
-        const b = approxTokens(after.length);
-        return `<div class="cu-muted">Card size: ≈${a.toLocaleString()} → ≈${b.toLocaleString()} tokens with the ticked sections${limit ? ` (limit ${limit.toLocaleString()})` : ''}.</div>`;
+        const size = sizeWarnings(after, { tier, limit, personaNames: nameVariants(ctx().name1 || ''), share: Number(settings().entryShare) || 0 });
+        return `<div class="cu-muted">Card size: ≈${a.toLocaleString()} → ≈${size.tokens.toLocaleString()} tokens with the ticked sections (${tier} card${limit ? `, warning at ${limit.toLocaleString()}` : ''}).</div>${size.warnings.map(w => `<div class="cu-warn">${esc(w)}</div>`).join('')}`;
     };
     const checkLine = !check.ran ? ''
         : check.failed ? `<div class="cu-warn">The check pass failed (${esc(check.failed)}), so read every section carefully.</div>`
@@ -1651,8 +1677,7 @@ async function openVersions() {
 // ---------------------------------------------------------------- settings panel
 
 function thinkingOptions() {
-    return [['default', 'Model default'], ['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]
-        .map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+    return THINKING_LEVELS.map(v => `<option value="${v}">${v.charAt(0).toUpperCase()}${v.slice(1)}</option>`).join('');
 }
 
 function settingsHtml() {
@@ -1686,13 +1711,16 @@ function settingsHtml() {
           <label for="cu_temp">Temperature</label><input id="cu_temp" class="text_pole" type="number" min="0" max="2" step="0.05">
         </div>
         <div class="cu-grid">
-          <label for="cu_think_log" title="Reading the story is listing events, so thinking can stay off. Sent to OpenRouter as its reasoning setting.">Thinking while reading the story</label>
+          <label for="cu_think_log" title="Sent as reasoning effort (OpenRouter's format). Thinking is never turned off. Test connection uses this level.">Thinking while reading the story</label>
           <select id="cu_think_log" class="text_pole">${thinkingOptions()}</select>
-          <label for="cu_think_update" title="Sent to OpenRouter as its reasoning setting.">Thinking while updating the card</label>
+          <label for="cu_think_update" title="Sent as reasoning effort (OpenRouter's format). Thinking is never turned off.">Thinking while updating the card</label>
           <select id="cu_think_update" class="text_pole">${thinkingOptions()}</select>
           <label for="cu_think_check" title="The check pass looks for lost facts, unsupported lines and repeats.">Thinking while checking a draft</label>
           <select id="cu_think_check" class="text_pole">${thinkingOptions()}</select>
         </div>
+        <label for="cu_body" title="Added to every request, last, so it can add or replace any field, like SillyTavern's Include Body Parameters. YAML or JSON. A field set to null is left out of the request (reasoning: null drops the thinking effort).">Extra body parameters (YAML or JSON)</label>
+        <textarea id="cu_body" class="text_pole" rows="2" placeholder="thinking: {type: enabled}"></textarea>
+        <div id="cu_body_error" class="cu-warn" style="display:none"></div>
         <label for="cu_update_model">Model for updating and tightening (empty = same as above)</label>
         <input id="cu_update_model" class="text_pole" type="text" placeholder="z-ai/glm-5.3">
         <label class="checkbox_label"><input type="checkbox" id="cu_check"><span>Check each draft (one more request per card)</span></label>
@@ -1719,8 +1747,10 @@ function settingsHtml() {
         <textarea id="cu_template" class="text_pole" rows="8" placeholder="Built-in: CHARACTER CARD TEMPLATE — v12"></textarea>
       </details>
       <div class="cu-grid">
-        <label for="cu_limit" title="Updates are told to keep cards under this, and the window shows each card's size against it. 5000 is the template's limit for a lead.">Card size limit (tokens, 0 = none)</label>
+        <label for="cu_limit" title="Warning only: nothing is cut. A card counts as minor (700) or supporting (1800) from its size before its first update; anything larger is a lead and gets a warning past this. The template's 5000 for a lead is a minimum, not a ceiling.">Lead card warning at (tokens, 0 = none)</label>
         <input id="cu_limit" class="text_pole" type="number" min="0" step="500">
+        <label for="cu_share" title="Warning only: the entry for your persona under RELATIONSHIPS gets a warning when it passes this share of the card's limit.">Persona entry warning at (% of the card's limit)</label>
+        <input id="cu_share" class="text_pole" type="number" min="0" max="100" step="5">
         <label for="cu_first" title="Only for a chat with no Summaryception summary: how many of the newest messages a card's first run reads. 0 reads the whole chat.">First run without a summary: newest messages read (0 = all)</label>
         <input id="cu_first" class="text_pole" type="number" min="0" step="50">
       </div>
@@ -1778,6 +1808,13 @@ function bindSettings() {
     $('#cu_coherence').prop('checked', !!s.coherenceDrafts).on('change', function () { s.coherenceDrafts = !!this.checked; save(); });
     $('#cu_temp').val(s.temperature).on('input', function () { const v = parseFloat(this.value); s.temperature = Number.isFinite(v) ? v : 0.5; save(); });
     $('#cu_limit').val(s.cardLimit).on('input', function () { s.cardLimit = Math.max(0, parseInt(this.value, 10) || 0); save(); });
+    $('#cu_share').val(s.entryShare).on('input', function () { s.entryShare = Math.min(100, Math.max(0, parseInt(this.value, 10) || 0)); save(); });
+    const showBodyError = () => {
+        const { error } = parseBodyParams(s.bodyParams);
+        $('#cu_body_error').text(error).toggle(!!error);
+    };
+    $('#cu_body').val(s.bodyParams || '').on('input', function () { s.bodyParams = this.value; showBodyError(); save(); });
+    showBodyError();
     $('#cu_template').val(s.cardTemplate || '').on('input', function () { s.cardTemplate = this.value; save(); });
     $('#cu_first').val(s.firstRunMessages).on('input', function () { s.firstRunMessages = Math.max(0, parseInt(this.value, 10) || 0); save(); });
 

@@ -204,7 +204,7 @@ test('story date from the newest header, or before a given message', () => {
 
 test('prompts name the character and the player, list sections and log lines', () => {
     assert.ok(U.systemPrompt('Leon Kennedy').includes('their entry for Leon Kennedy under RELATIONSHIPS'));
-    assert.ok(U.logSystemPrompt('Rue Bennett', 'Leon Kennedy').includes('Everything between Rue Bennett and Leon Kennedy.'));
+    assert.ok(U.logSystemPrompt('Rue Bennett', 'Leon Kennedy').includes('Everything between Rue Bennett and Leon Kennedy, including where Leon Kennedy says he stands and any terms he sets, in his words.'));
     const up = U.userPrompt({ card: 'X', title: 'Rue Bennett', sections: ['HISTORY', 'RELATIONSHIPS'], log: ['- a', '- b'], trackers: 't', storyDate: 'Day 3' });
     assert.ok(up.includes('SECTIONS YOU MAY UPDATE: HISTORY, RELATIONSHIPS'));
     assert.ok(up.includes('<log>\n- a\n- b\n</log>'));
@@ -265,9 +265,10 @@ test('loop guard: repeating thinking is caught, normal thinking is not', async (
     const normal = Array.from({ length: 200 }, (_, i) => `Line ${i}: event number ${i * 7} happens at the party with person ${i % 13}.`).join(' ');
     assert.equal(isLooping(normal), false);
     assert.equal(isLooping('short'), false);
-    assert.deepEqual(reasoningField('off'), { enabled: false });
     assert.deepEqual(reasoningField('low'), { effort: 'low' });
-    assert.equal(reasoningField('default'), null);
+    assert.deepEqual(reasoningField('high'), { effort: 'high' });
+    assert.deepEqual(reasoningField('off'), { effort: 'medium' }, 'thinking is never turned off');
+    assert.deepEqual(reasoningField('default'), { effort: 'medium' });
 });
 
 test('connection: a looping stream is stopped early with the end of the thinking attached', async () => {
@@ -286,29 +287,52 @@ test('connection: a looping stream is stopped early with the end of the thinking
     try {
         globalThis.fetch = async (url, init) => { sent = JSON.parse(init.body); return { ok: true, body }; };
         const s = { source: 'openai', apiUrl: 'https://example.test/api/v1', apiModel: 'm', maxTokens: 60000, temperature: 0.8 };
-        const err = await send(s, 'sys', 'user', { reasoning: 'off' }).catch(e => e);
+        const err = await send(s, 'sys', 'user', { reasoning: 'high' }).catch(e => e);
         assert.ok(err instanceof ModelError && err.retryable, String(err));
         assert.match(err.message, /stuck repeating itself/);
         assert.ok(err.reasoningTail.includes('reconsider the whole part'));
         assert.ok(sentChunks < 400, `stopped early (${sentChunks} chunks)`);
-        assert.deepEqual(sent.reasoning, { enabled: false });
+        assert.deepEqual(sent.reasoning, { effort: 'high' });
         assert.equal(sent.temperature, 0.8);
     } finally {
         globalThis.fetch = realFetch;
     }
 });
 
-test('connection: a model that refuses thinking off is reported as such', async () => {
-    const { send, ThinkingRequiredError } = await import('../connection.js');
+test('0.11: thinking off is never sent; a 400 is an ordinary error; extra body parameters go in last', async () => {
+    const { send, testConnection } = await import('../connection.js');
     const realFetch = globalThis.fetch;
+    const sent = [];
     try {
-        globalThis.fetch = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled.","code":400}}' });
-        const s = { source: 'openai', apiUrl: 'https://example.test/api/v1', apiModel: 'z-ai/glm-5.3-flash', maxTokens: 1000 };
-        await assert.rejects(send(s, 'sys', 'user', { reasoning: 'off' }), (e) => e instanceof ThinkingRequiredError);
-        await assert.rejects(send(s, 'sys', 'user', { reasoning: 'low' }), (e) => !(e instanceof ThinkingRequiredError) && /400/.test(e.message));
+        globalThis.fetch = async (url, init) => {
+            sent.push(JSON.parse(init.body));
+            return { ok: false, status: 400, text: async () => '{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled.","code":400}}' };
+        };
+        const s = { source: 'openai', apiUrl: 'https://example.test/api/v1', apiModel: 'z-ai/glm-5.3', maxTokens: 1000 };
+        await assert.rejects(send(s, 'sys', 'user', { reasoning: 'off' }), e => /400/.test(e.message));
+        assert.deepEqual(sent[0].reasoning, { effort: 'medium' });
+        await testConnection(s).catch(() => {});
+        assert.ok(sent.length >= 2 && sent.every(b => !b.reasoning || b.reasoning.enabled !== false), 'test connection sends no thinking-off either');
+        sent.length = 0;
+        await send({ ...s, bodyParams: 'thinking: {type: enabled}\nreasoning: null\nprovider:\n  order:\n    - z-ai' }, 'sys', 'user', { reasoning: 'high' }).catch(() => {});
+        assert.deepEqual(sent[0].thinking, { type: 'enabled' });
+        assert.ok(!('reasoning' in sent[0]), 'a null removes the field');
+        assert.deepEqual(sent[0].provider, { order: ['z-ai'] });
+        await assert.rejects(send({ ...s, bodyParams: 'bad line' }, 'sys', 'user', {}), e => /Extra body parameters/.test(e.message));
     } finally {
         globalThis.fetch = realFetch;
     }
+});
+
+test('0.11: extra body parameters read YAML or JSON', async () => {
+    const { parseBodyParams, mergeBody } = await import('../connection.js');
+    assert.deepEqual(parseBodyParams('').value, {});
+    assert.deepEqual(parseBodyParams('{"top_k": 40, "stop": ["</card>"]}').value, { top_k: 40, stop: ['</card>'] });
+    assert.deepEqual(parseBodyParams('top_p: 0.9 # nucleus\nthinking: {type: enabled, budget: 2000}').value, { top_p: 0.9, thinking: { type: 'enabled', budget: 2000 } });
+    assert.ok(parseBodyParams('a: {b: 1').error);
+    const body = { model: 'm', reasoning: { effort: 'low' }, provider: { sort: 'price' } };
+    mergeBody(body, { reasoning: null, provider: { order: ['x'] } });
+    assert.deepEqual(body, { model: 'm', provider: { sort: 'price', order: ['x'] } });
 });
 
 test('tighten: only lines added in play are marked, headings and other sections are not', () => {
@@ -841,7 +865,7 @@ test('0.7: the update lists what is true now first, and the rules for ending old
     assert.deepEqual(p.now, ["- Lives in Leon's apartment since Day 9 - Sunday 25 May.", '- Tells Ellis it is over on Tuesday 27 May.']);
     assert.deepEqual(U.parseOps('<none/>').now, []);
     const sys = U.systemPrompt('Leon');
-    for (const part of ['<now>', 'what they are leaving or have left', 'moving out ends wanting to keep the place', 'With Leon, since Day 7 - Friday 23 May, she cries in front of him.', 'a sentence of its own about that person', 'Never join it onto another sentence', 'The latest word wins', 'add an entry for them at the end of RELATIONSHIPS', 'Now and Wants lines say how things stand today', 'a new line goes in date order', 'see STORY DAYS', 'reviewed by hand', 'quoted sample line']) assert.ok(sys.includes(part), part);
+    for (const part of ['<now>', 'what they are leaving or have left', 'moving out ends wanting to keep the place', 'With Leon, since Day 7 - Friday 23 May, she cries in front of him.', 'a sentence of its own about that person', 'Never join it onto another sentence', 'The latest word wins', 'add an entry for them at the end of RELATIONSHIPS', 'Now, Wants, Hides and Speech lines say how things stand today', 'a new line goes in date order', 'see STORY DAYS', 'reviewed by hand', 'quoted sample line']) assert.ok(sys.includes(part), part);
     const up = U.userPrompt({ card: 'C', title: 'Jules', sections: ['GOALS (lines 1-2)'], log: ['- a'], days: 'STORY DAYS (write dates in this form): Day 9 - Sunday 25 May' });
     assert.ok(up.includes('STORY DAYS (write dates in this form): Day 9 - Sunday 25 May') && up.includes('Return only the <now> block'));
     assert.match(U.sizeNote(7800, 5000), /Still put every lasting fact on it/);
@@ -1383,4 +1407,126 @@ test('0.10: the final read sees the card as it will be and its fixes land on the
     const final = U.applyOps(WITH_LEON, ops);
     assert.ok(final.includes('- Speech: fast and bright') && !final.includes('he boxes') && !final.includes('speaks only when he asks.\n- Wants'));
     assert.ok(U.coherenceSystemPrompt('Leon').includes('A splice') && U.coherenceSystemPrompt('Leon').includes('Add no facts'));
+});
+
+// ---------------------------------------------------------------- 0.11
+
+const MAYA = `MAYA — Supporting character
+
+CANON POINT
+Written from the story.
+
+IDENTITY
+- Works night shifts at the downtown clinic under strict supervisors, earning decent wages.
+
+RELATIONSHIPS
+SAM
+- Now: friends who eat together.
+- Knows:
+  - he grew up by the sea (him, Day 2 - Monday 3 March).
+  - he quit his job (him, Day 3 - Tuesday 4 March).
+  - his brother is in prison (Theo, Day 4 - Wednesday 5 March).
+- Shared history:
+   - Day 2 - Monday 3 March: met at the clinic.
+- Wants: more time with him.`;
+
+test('0.11: the prompts carry the new rules, with no names from any story', () => {
+    const sys = U.systemPrompt('Sam');
+    for (const part of ['is a plan: a dated line in Shared history saying it was set', 'One act is history, not behaviour', 'What a character thinks, guesses, suspects or jokes is not a fact', 'Count by occasion, never by message bubble',
+        'rewrite the whole line from how the newest scene ended', 'word for word, punctuation included', 'where he stands with them and the terms he set', 'A stance stays until he takes it back on screen',
+        'what they told Sam about themselves is Shared history', 'the terms he set: the Knows list', 'where Sam stands and the terms he set', 'remove older lines that nothing later refers to',
+        'a Shared history beat that nothing later refers to', 'Two lines never give different figures for the same thing', 'How the character took it is left out', 'An event goes in Shared history, dated']) assert.ok(sys.includes(part), part);
+    const log = U.logSystemPrompt('Maya', 'Sam');
+    for (const part of ['logged as a plan', 'never as what happened; a joke is logged as a joke', 'one line per occasion, not per bubble', 'where Sam says he stands and any terms he sets']) assert.ok(log.includes(part), part);
+    const chk = U.opsCheckSystemPrompt('Sam');
+    for (const part of ['that the log shows on one day only', 'a guess, suspicion or joke written as fact', 'Tracker rows show the current situation only', 'a manner phrase in a Shared history line', 'two lines that give different figures for the same thing', 'still assume the old home or relationship']) assert.ok(chk.includes(part), part);
+    assert.ok(U.sweepSystemPrompt('Sam').includes('go through GOALS, SECRETS, FEARS, LIMITS, STANDING, ORDINARY DAY, SOCIAL WORLD, KNOWLEDGE and every relationship entry') && U.sweepSystemPrompt('Sam').includes('Test Knows lines too'));
+    const pt = U.portraitSystemPrompt('Sam');
+    assert.ok(pt.includes('Keep what still holds from the old line, in its own words') && pt.includes('Each thing is said once.'));
+    assert.ok(U.checkSystemPrompt('Sam').includes('a planned event written as if it happened') && U.newCardCheckSystemPrompt('Sam').includes('Tracker rows show the current situation only'));
+    const all = [sys, log, chk, U.sweepSystemPrompt('Sam'), pt, U.fixSystemPrompt('Sam'), U.tightenSystemPrompt('Sam'), U.coherenceSystemPrompt('Sam'), U.checkSystemPrompt('Sam'), U.newCardSystemPrompt('Sam', 'T')].join('\n');
+    assert.ok(!/\b(Jules|Ellis|Alamo|Leon|Rue|Nate|Sofia|Euphoria)\b/.test(all), all.match(/\b(Jules|Ellis|Alamo|Leon|Rue|Nate|Sofia|Euphoria)\b/)?.[0]);
+});
+
+test('0.11: thought rows never reach the update as tracker rows', () => {
+    const chat = [{ mes: 'Reply.<internal_states><details><summary>💞 BONDS</summary>\n- Maya | BOND 4\n- Maya thoughts: he must have seen the fire.\n- 💭 Maya wonders where he was.\n</details><details><summary>🧠 INTERNAL THOUGHTS</summary>\n- Maya: two years and she never said no to him.\n</details></internal_states>' }];
+    const t = U.trackerLines(chat, ['Maya']);
+    assert.ok(t.includes('BOND 4'), t);
+    assert.ok(!/never said no|seen the fire|wonders/.test(t), t);
+});
+
+test('0.11: [changed] and [new] marks never reach the card', () => {
+    const p = U.parseOps('<change type="edit" line="12"><new>12| [changed] - Now: friends again.</new></change><change type="add" after="12"><new>[new]   - x.</new></change><change type="edit" line="11"><find>[changed] - Now: friends</find><new>- Now: close</new></change>');
+    assert.equal(p.ops[0].text, '- Now: friends again.');
+    assert.equal(p.ops[1].text, '  - x.');
+    assert.equal(p.ops[2].find, '- Now: friends');
+    assert.equal(U.applyOps('a\nb', [{ type: 'edit', index: 1, result: ['[changed] b2'] }, { type: 'add', index: 0, result: ['  [new] - c'] }]), 'a\n  - c\nb2');
+    assert.equal(U.stripNewMarks('[changed] a\n7| [new] b'), 'a\n7| b');
+});
+
+test('0.11: an edit keeps the full stop the line had', () => {
+    const ops = U.resolveOps(MAYA, [{ id: 1, type: 'edit', line: 11, find: null, text: '- Now: friends who eat together and swim on weekends' }], U.updatableRanges(MAYA));
+    assert.equal(ops[0].result[0], '- Now: friends who eat together and swim on weekends.');
+});
+
+test("0.11: cutting the author's words is a problem; lines added in play only get the usual warning", () => {
+    const oldLine = '1. Several evenings a week, never on a set day, he comes by after work.';
+    const op = { id: 1, type: 'edit', kind: 'identity', label: 'IDENTITY', oldLine, result: ['1. He comes Tuesday evenings after work.'] };
+    const original = new Set([oldLine]);
+    const w = U.opWarnings(op, { original });
+    assert.ok(w.untick && w.problems.some(p => p.startsWith('Cuts words from the original card: ')), JSON.stringify(w));
+    const plain = U.opWarnings(op, { original: new Set() });
+    assert.ok(!plain.problems.length && plain.warnings.some(x => x.startsWith('Cuts from the line')));
+    const kept = { ...op, result: ['1. Several evenings a week, never on a set day, he comes by after work; since Day 9 he texts first.'] };
+    assert.ok(!U.opWarnings(kept, { original }).problems.length);
+});
+
+test('0.11: a kept half of an old line next to an unrelated new sentence is flagged', () => {
+    const oldLine = '- Anyone who sees a visitor at the flat. She gets the person out fast.';
+    const newLine = '- Anything that tips her landlord off that she has moved out. She gets the person out fast.';
+    assert.deepEqual(U.joinedSentences(oldLine, newLine), ['Anything that tips her landlord off that she has moved out.', 'She gets the person out fast.']);
+    assert.equal(U.joinedSentences('Talks fast. Swears.', 'Talks fast. With Sam she goes quiet.'), null, 'the per-person sentence is allowed');
+    assert.equal(U.joinedSentences('She paints every night.', 'She paints every night. Painting keeps her steady.'), null, 'shares a word');
+    const w = U.opWarnings({ id: 1, type: 'edit', kind: 'fears', label: 'FEARS', oldLine, result: [newLine] });
+    assert.ok(w.warnings.some(x => x.startsWith('Joins two sentences that may not belong together')) && !w.untick);
+});
+
+test('0.11: two lines in one entry that say the same, or a label twice, are found', () => {
+    const ops = U.resolveOps(MAYA, [
+        { id: 1, type: 'add', line: 18, text: '- Wants: more time with him.' },
+        { id: 2, type: 'add', line: 7, text: '- Works night shifts at the downtown clinic under strict supervisors for decent wages.' },
+    ], U.updatableRanges(MAYA));
+    const found = U.nearRepeats(U.cardAfter(MAYA, ops), ['Maya', 'Sam']);
+    const label = found.find(f => f.kind === 'label');
+    assert.ok(label && label.ops.includes(1) && label.label === 'Wants' && label.where === 'RELATIONSHIPS / SAM', JSON.stringify(found));
+    const rep = found.find(f => f.kind === 'repeat');
+    assert.ok(rep && rep.ops.includes(2) && rep.where === 'IDENTITY', JSON.stringify(found));
+    assert.deepEqual(U.nearRepeats(U.cardAfter(MAYA, [])), [], 'nothing a change wrote, nothing found');
+});
+
+test('0.11: list items take the first item\'s indent; a Knows item without who told them is noted', () => {
+    const ops = U.resolveOps(MAYA, [
+        { id: 1, type: 'add', line: 15, text: '- he boxes on Fridays (Day 5 - Thursday 6 March).' },
+        { id: 2, type: 'add', line: 17, text: '  - Day 3 - Tuesday 4 March: he cooked for her.' },
+        { id: 3, type: 'add', line: 15, text: '- he can sail (him, Day 5 - Thursday 6 March).' },
+    ], U.updatableRanges(MAYA));
+    assert.equal(ops[0].result[0], '  - he boxes on Fridays (Day 5 - Thursday 6 March).');
+    assert.ok(ops[0].tagNote && /doesn't say who told them/.test(ops[0].tagNote));
+    assert.ok(U.opWarnings(ops[0]).warnings.includes(ops[0].tagNote));
+    assert.equal(ops[1].result[0], '   - Day 3 - Tuesday 4 March: he cooked for her.');
+    assert.ok(ops[1].indentFit);
+    assert.ok(!ops[2].tagNote && !ops[2].indentFit);
+    assert.deepEqual(U.sourceTag('  - x (her, Day 12 - Wednesday 28 May).'), { text: 'her, Day 12 - Wednesday 28 May', who: true, date: true });
+});
+
+test('0.11: the size check warns by tier and never cuts', () => {
+    assert.equal(U.cardTier(`MAYA — Supporting character\n${'x'.repeat(20000)}`).tier, 'supporting', 'a tier the card names wins');
+    assert.deepEqual(U.cardTier('x'.repeat(3000)), { tier: 'minor', limit: 700, named: false });
+    assert.equal(U.cardTier('x'.repeat(8000)).limit, 1800);
+    assert.deepEqual(U.cardTier('x'.repeat(20000), 7000), { tier: 'lead', limit: 7000, named: false });
+    assert.equal(U.cardTier('x'.repeat(20000), 0).limit, 0, '0: no lead warning');
+    const w = U.sizeWarnings(MAYA, { tier: 'minor', limit: 100, personaNames: ['Sam'], share: 30 });
+    assert.equal(w.warnings.length, 2, JSON.stringify(w));
+    assert.ok(w.warnings[0].startsWith('Over the minor card warning of 100 tokens') && w.warnings[1].startsWith('The entry for Sam is ≈'));
+    assert.deepEqual(U.sizeWarnings(MAYA, { tier: 'lead', limit: 0, personaNames: ['Sam'] }).warnings, []);
 });

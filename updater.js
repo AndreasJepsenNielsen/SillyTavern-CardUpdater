@@ -260,7 +260,19 @@ export function chunkItems(items, maxChars = 24000) {
     return chunks.map(c => ({ items: c, text: c.map(x => x.text).join('\n\n'), to: Math.max(-1, ...c.map(x => x.to)) }));
 }
 
-/** Rows of the latest state block that name the character (their notebook entries, bond, agenda, thoughts). */
+/** A section or row of the state block that holds what a character thinks: guesses, never facts for a card. */
+const THOUGHT_RE = /\bthoughts?\b|🧠|💭/iu;
+
+function thoughtRow(t) {
+    if (/^[^\p{L}\p{N}]*💭/u.test(t)) return true;
+    const label = t.match(/^([^:|]{1,50})[:|]/);
+    return !!label && /\bthoughts?\b/i.test(label[1]);
+}
+
+/**
+ * Rows of the latest state block that name the character (their notebook entries, bond, agenda). Thought rows are
+ * left out: what a character thinks or guesses is not something the card may take as fact.
+ */
 export function trackerLines(chat, names) {
     for (let i = (chat?.length || 0) - 1; i >= 0; i--) {
         const b = stateBlock(chat[i]?.mes);
@@ -274,6 +286,7 @@ export function trackerLines(chat, names) {
                 section = t.slice(3).trim();
                 continue;
             }
+            if (THOUGHT_RE.test(section) || thoughtRow(t)) continue;
             if (notebookItem(t, names)) continue; // these go to the update as their own block
             if (mentionsAny(t, names)) out.push(section ? `${section}: ${t}` : t);
         }
@@ -319,7 +332,7 @@ LIST ONLY
 - What ${name} did, said, saw or heard, and who was there.
 - What ${name} was told or found out, and who told them.
 - Lasting changes for ${name}: moving, a new job, a relationship starting, ending or changing, a secret coming out or being kept, an injury that lasts, a change in how they look, a goal reached or dropped, someone new coming into their life.
-- Everything between ${name} and ${u}.
+- Everything between ${name} and ${u}, including where ${u} says he stands and any terms he sets, in his words.
 
 LEAVE OUT
 - Anything ${name} did not see, hear or get told. Other characters' scenes without ${name} are not part of ${name}'s log. Leave such events out completely; don't list them with a note that ${name} missed them.
@@ -331,6 +344,9 @@ One line per event, starting with "- ", oldest first:
 - [story date as the story writes it, or "undated"]: what happened. Present: who was there.
 The date only, without the clock time.
 Plain words, events not interpretation. Keep each line short.
+- Log what was said and done. A guess or a suspicion is logged as the character's own ("she wonders what he saw"), never as what happened; a joke is logged as a joke, with who said it.
+- A plan or an arrangement for later is logged as a plan ("set dinner for Tuesday 3 June"), never as if it happened. Only a later scene that shows it happen gets its own line.
+- Several messages sent in one go are one text: one line per occasion, not per bubble.
 - When someone says something that changes how two people stand with each other, give their words, and give the other person's answer with it.
 - Name who did or said what exactly as the story says. If the story doesn't make clear who did something, write "unclear who" rather than guessing a name.
 - Keep who did what to whom exactly as the story has it, and name the act as the story describes it. Never turn one act into another (touching into sex, a kiss into more), and never merge two people's acts into one.
@@ -364,6 +380,7 @@ export function parseLog(reply) {
 function sayItOnce(u) {
     return `SAY IT ONCE
 Each fact lives in one section, its home. Before you write a fact, find every place the card already states it. Keep it in its home; anywhere else, cut it, or keep a few words only when that section needs a different angle on it.
+- An event goes in Shared history, dated, and, only if it changes how they act from now on, in one behaviour line. Now, Wants, Hides, Speech, As it grows and INTIMACY never retell it.
 - Anything involving ${u}, even when other people were there too: only in their entry for ${u} under RELATIONSHIPS. Never in HISTORY or KNOWLEDGE. Another person's entry mentions ${u} only for what is about that person (what they hide from that person, for example).
 - An event with another person who has an entry: that person's entry (a few words in Shared history, or their Now line), not HISTORY.
 - HISTORY only gets life changes (moving, a job, a break-up, a lasting injury) and events with nobody who has an entry.
@@ -374,6 +391,7 @@ Each fact lives in one section, its home. Before you write a fact, find every pl
 - What they fear or resent: the fear section, not PERSONALITY.
 - Where they stand in a group: STANDING.
 - Where things stand now (who they live with, work for, are with): IDENTITY, or the Now line of that person's entry.
+- A number (money, a count, an age, a distance) for one thing lives on one line. Other lines name the thing without the figure. Two lines never give different figures for the same thing.
 - Never add a line the card already says somewhere else. A different angle is not a repeat: one entry says what happened between those two, SECRETS says who it is hidden from, another person's entry says how it touched them. The same fact told the same way twice is a repeat.
 - When you change one line of a relationship entry, read the entry's other lines (Now, Wants, Hides, Speech, As it grows) and change any that no longer agree with it.`;
 }
@@ -408,7 +426,8 @@ The roleplay model reads the whole card on every turn, so every line costs on ev
 - Each line is one plain sentence: when, who did what, to whom. Write it so someone who never read the scene understands it: full words, no shorthand, no half-quotes, no phrase that only makes sense if you remember the scene. Quote words only when the exact words matter, and then quote the whole sentence.
 - Write like the rest of the card: flat facts. No literary turns, no lines that land, no summing up, no clothes, rooms, weather or other colour.
 - Only events where this character acted, or that changed what they do, want or know from now on. Leave out what happened to the people around them (someone's car, someone else's news) unless it changed something for this character. A scene that changed nothing for them gets no line.
-- Shared history in a RELATIONSHIPS entry holds only the few events that matter most between the two (about five), each its own short dated line. One day gets at most two new lines. Each keeps the moment, the words said and what changed between them, in one or two sentences of about 40 words at most, and cuts the rest, even when older lines are longer.
+- Shared history in a RELATIONSHIPS entry holds the beats later scenes call back to and the ones that changed where the two stand (about five), each its own short dated line. When you add one, remove older lines that nothing later refers to (no later line, scene or field), and say so in the reason; what the character learned from a removed line stays under Knows. One day gets at most two new lines. Each keeps the moment, the words said and what changed between them, in one or two sentences of about 40 words at most, and cuts the rest, even when older lines are longer.
+- A Shared history line records what happened and what was said. How the character took it is left out, or said as that moment's act ("answered flat and set a condition"), never as a manner phrase that reads like a trait ("without performing hurt", "refused to", "never shows", "as always").
 - When a new fact replaces an old one, change the old line instead of adding a new one.
 - The exception: the Now, Wants, Hides and Speech lines of the entry for the player character describe how things stand with them in a few plain sentences. Shorten those, but never down to a label.`;
 
@@ -438,12 +457,15 @@ function updateRules(u, { portrait = false } = {}) {
 ` : ''}WHAT TO CHANGE
 - Only what will still be true weeks of story time from now: who they are with and on what terms, where they live and work, what they now know, secrets that came out, goals reached or dropped, people who came into or left their life, lasting changes to how they look.
 - Never write a passing state into the card: mood, where they are right now, what they are doing that day, injuries that heal within days, plans for the day. The game tracks those itself.
+- A plan, a promise for later or a date set for something (dinner next week, Tuesday 3 June) is a plan: a dated line in Shared history saying it was set. It becomes an event only where a later log line shows it happen, and a habit only where the log shows it happen on more than one day. One act is history, not behaviour: a behaviour line (ORDINARY DAY, Now, SMALL HABITS, INTIMACY, PERSONALITY) needs the act on more than one day, or the character saying it is theirs (always, every time, I like it when).
 - Never write how ${u} looks or what they wear or carry (jewellery, clothes, marks, their body). Those are for ${u} to decide, and the story may have made them up. Keep the act and leave out the detail.
 - Use only facts the log or the card states. Add no causes, reasons, motives, feelings or details the log doesn't give (why someone came, what they had just finished, that something was unannounced). Check every fact you write against the rest of the card too: if the card says something happened before, don't write that it never did.
+- What a character thinks, guesses, suspects or jokes is not a fact. A suspicion goes in as one ("Suspects W, no confirmation", or a question in their own words: "wants to know where he was that night"), never as an event no scene showed ("what he saw there that night"). A joke or a nickname said once is that day's words, not a fact or a habit. Every new trait or behaviour line needs a log line that shows it; name that line in the reason.
+- Count by occasion, never by message bubble: texts sent together are one text. Write what was done and when ("texted him on Day 32 and Day 33"), never a running count or a verdict ("five times", "has not stopped since").
 - Read every line of the card against the log, not only the lines about the newest events. A line the log shows is no longer true gets changed wherever it is: a trait the character has now acted against for good, a "has none" or "never" the story has ended, a rule that was broken, a relationship that changed, a goal finished or dropped, a belief the story disproved, wanting to keep something they are leaving, a fear of losing what they have already given up.
 - A new fact ends an old one when both can't be true at once: moving out ends wanting to keep the place; saying someone is not the one you are waiting for ends wanting them back; breaking a rule ends keeping it. Then change or remove the old part. Never leave both, in one line or on the card.
 - The latest word wins. Within one scene a later order, promise or answer replaces an earlier one on the same matter, and an order or rule given for one moment or one scene (no talking during sex, eyes on the road) is not a lasting rule unless the speaker says it is (always, every time, from now on) or later scenes keep it up. A log line marked Lasting can be wrong about this: check it against the log lines after it from the same scene.
-- When an event shows a lasting change in how they talk, cope or behave with one person, it goes in that person's entry: its Now and Speech lines say how they are with that person now. A general line (in PERSONALITY, SPEECH AND VOICE, SMALL HABITS, COPING, LIKES or FEARS) that it contradicts gets a sentence of its own about that person ("With Leon, since Day 7 - Friday 23 May, she cries in front of him."), replacing any earlier words about them in that line. Never join it onto another sentence with a comma or a semicolon. When the change is with everyone, change the general line itself.
+- When an event shows a lasting change in how they talk, cope or behave with one person, it goes in that person's entry: its Now and Speech lines say how they are with that person now. A general line (in PERSONALITY, SPEECH AND VOICE, SMALL HABITS, COPING, LIKES or FEARS) that it contradicts gets a sentence of its own about that person ("With ${u}, since Day 7 - Friday 23 May, she cries in front of him."), replacing any earlier words about them in that line. Never join it onto another sentence with a comma or a semicolon. When the change is with everyone, change the general line itself.
 - When the character points to an earlier self ("the real me", "who I used to be", "the girl I was with her"), write what that self is like (how they talked, what they did, what made them happy) from the card and the story, never only the label or the few words a scene used about it.
 - PERSONALITY changes only when the log shows a lasting change over many scenes and days, not after one event. Events change mood, closeness and choices, not who someone is. If you do change a PERSONALITY line, say in the reason which events show it.
 - BODY changes only for something lasting on the body: a new tattoo, a piercing, a scar. Never marks, bruises, soreness or anything that fades within days.
@@ -463,18 +485,18 @@ HOW TO WRITE A CHANGE
 - To change part of a line: quote the words to change exactly in <find>, and give what replaces them in <new>. Every other word of the line stays as it is. Use this for any line longer than about thirty words. To add words at the end of a line, quote its last few words in <find> and repeat them in <new> with the addition.
 - When you change part of a line, read the whole line as it will read afterwards against what is true now. Every clause in it must still be true; change any that isn't, with a longer <find> or by giving the whole line.
 - Every fact you write must agree with your other changes and with the rest of the card.
-- To change a short line as a whole: give the whole line as it should read in <new>, without <find>. Keep every fact of the old line in its own words; change only the words that are no longer true.
+- To change a short line as a whole: give the whole line as it should read in <new>, without <find>. Keep every clause of the old line that the story hasn't contradicted word for word, punctuation included; change only the words that are no longer true.
 - A line that lists what someone wants, likes, fears, knows or hides grows: add the new part and keep the earlier parts that still hold. Replace a part only when the log shows it ended, and say so in the reason.
 - To add a line: say which existing line it goes after, and write it with the same leading spaces, bullet and field label as the lines around it. In a dated list, a new line goes in date order: after the last line with an earlier or the same date and time of day.
-- Remove a line, or words from a line, only when the log shows they are no longer true or the card already says them elsewhere; say which in the reason.
+- Remove a line, or words from a line, only when the log shows they are no longer true, the card already says them elsewhere, or it is a Shared history beat that nothing later refers to; say which in the reason.
 - Never write line numbers into the text.
 - KNOWLEDGE lines use: "Knows X. Learned it from Y on [date]." / "Believes Z. Z is false." / "Suspects W, no confirmation."
 - RELATIONSHIPS: one entry per person, as things stand now. If two people have stopped speaking or got together, the entry's Now line says what the character does now.
-- Now and Wants lines say how things stand today. Don't chain dates ("since Day 6 …; since Day 7 …; since Day 8 …"): fold what still holds into the present wording, change what has ended, and leave the dated story to Shared history.
-- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: their past, family, habits, plans, and what ${u} told them about other people. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue.
+- Now, Wants, Hides and Speech lines say how things stand today, in two to five plain sentences. To change one, rewrite the whole line from how the newest scene ended: never add a clause to the end, never chain dates ("since Day 6 …; since Day 7 …"). What happened, and when, goes in Shared history.
+- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue.
 - A list in a relationship entry (Knows, Shared history) has its label once, as a heading line, and its items under it as plain lines indented like the Shared history lines ("  - his mother killed herself."). When the entry has no Knows section yet, create the heading line "- Knows:" the first time, with each item under it. Never repeat the label on every line. New items go after the last line of that block, all in one change.
 - NOTEBOOK lines (when given) are the game's record of what people saw, heard, found out, know and told. The game deletes them once the card is updated, so every line that names this character as telling, being told, seeing, overhearing, finding out or knowing something, and that the card doesn't hold yet, becomes a change:
-  - what ${u} told them: the Knows list of their entry for ${u}; where ${u} stands with them: that entry's Now line;
+  - what ${u} told them: the Knows list of their entry for ${u}; where ${u} stands with them and the terms he set: the Knows list;
   - what they told ${u}: that entry's Shared history, short;
   - anything else they found out or were told: KNOWLEDGE, or the entry for the person it is about;
   - a secret: SECRETS, saying who knows it and who it is kept from ("kept from the group chat", "she has told no one").
@@ -510,7 +532,7 @@ You don't rewrite the card. You return a short list of changes to single lines. 
 ${updateRules(u, { portrait })}
 
 WHAT TO RETURN
-First, what is true now, as of the newest date in the log: short lines of everything lasting that the card doesn't say yet or says differently. Where they live and with whom; who they are with and on what terms; what they are leaving or have left; rules or promises broken; goals reached, started or dropped; beliefs the story disproved; secrets now out; people who came into their life and terms agreed with them; what they learned about ${u} or told ${u} (every NOTEBOOK line); how others now see them; how they now talk, cope or behave differently, and with whom.
+First, what is true now, as of the newest date in the log: short lines of everything lasting that the card doesn't say yet or says differently. Where they live and with whom; who they are with and on what terms; what they are leaving or have left; rules or promises broken; goals reached, started or dropped; beliefs the story disproved; secrets now out; people who came into their life and terms agreed with them; what they learned about ${u} or told ${u} (every NOTEBOOK line); where ${u} stands and the terms he set; how others now see them; how they now talk, cope or behave differently, and with whom.
 <now>
 - one fact per line
 </now>
@@ -642,8 +664,9 @@ export function personaEntryLines(text, personaNames) {
     return out;
 }
 
+/** Takes off the [new] and [changed] marks the review steps put on lines, wherever a reply copied them. */
 export function stripNewMarks(text) {
-    return String(text ?? '').split('\n').map(l => l.replace(/^(\s*)\[new\]\s?/i, '$1')).join('\n');
+    return String(text ?? '').split('\n').map(l => l.replace(/^(\s*(?:\d{1,4}\s*\|\s?)?)\[(?:new|changed)\]\s?/i, '$1')).join('\n');
 }
 
 /** Lines of the original card that a proposed section body no longer holds word for word. */
@@ -722,7 +745,7 @@ export function checkSystemPrompt(userName, { tighten = false } = {}) {
 - WRONG: something the new text changed in meaning (who did what to whom, dates, conditions such as when, usually, after).`
         : `A proposed update changes sections of a character card. Compare the old and new text of each changed section with the log of what happened and with the rest of the card, and report problems.
 - LOST: a fact in the old text that the new text no longer has, while the log does not show it stopped being true.
-- UNSUPPORTED: a statement in the new text that neither the log nor the old card contains.
+- UNSUPPORTED: a statement in the new text that neither the log nor the old card contains. Also: a habit, pattern or standing arrangement ("keeps Tuesdays", "every visit he …") that the log shows on one day only; a planned event written as if it happened; a trait or behaviour line that no log line shows; a guess, suspicion or joke written as fact; anything that takes for granted an event no log line shows.
 - WRONG: something in the new text that the log contradicts: who did what to whom, which act, dates, who was there, or a name mixed up.
 - TWICE: a fact the new text adds that the card already states in another section or another entry (name where). Anything involving ${u} belongs only in their entry for ${u}.`;
     return `You check proposed changes to a character card for a long-running roleplay. You don't rewrite anything; you only report.
@@ -960,6 +983,7 @@ You get the card with numbered lines, WHAT IS TRUE NOW (as of the newest date), 
 - goals finished or dropped, and lines about wanting to keep something they are leaving;
 - fears of losing something they have already chosen to give up;
 - habits, and ways of talking, coping or behaving, that have changed for good.
+When where they live, or who they are with, has changed, go through GOALS, SECRETS, FEARS, LIMITS, STANDING, ORDINARY DAY, SOCIAL WORLD, KNOWLEDGE and every relationship entry for lines that still assume the old home or relationship: keeping someone believing she still lives there, a front desk that knows her by sight, a rule tied to the old place. Test Knows lines too: a later scene that shows the opposite ends one ("stopped asking about him", then he came to the door asking).
 A new fact ends an old one when both can't be true at once: moving out ends wanting to keep the place; saying someone is not the one you are waiting for ends wanting them back; breaking a rule ends keeping it.
 
 For each line that is no longer true, write the change that makes it true again, keeping every part of the line that still holds. When it is no longer true with one person only, that person's entry says how they are with them now, and the general line gets a sentence of its own about them ("With ${u}, since Day 7 - Friday 23 May, she …."), replacing any earlier words about them in that line; never a clause joined on with a comma or a semicolon. Skip lines a planned change already fixes. Don't add events; that is the planned changes' job. Never change CANON POINT, the lines above the first section, or a quoted sample line.
@@ -1086,8 +1110,9 @@ SAY WHO THEY ARE, NOT WHICH WORDS WERE USED
 
 THE ENTRY'S FIELD LINES
 - Each is a description of how things stand now, in two to five plain sentences. Now: where they stand with ${u} and what the character does with him now. Wants: what they want from him now. Hides: what they hide from him now (drop anything he has since been told). Speech: how they talk to him now (the voice, how much, who leads, in front of other people). Any other field keeps its own job.
-- Rewrite the whole line. Keep what still holds from the old line, drop what has ended, and leave out what happened when (that is Shared history's job). A date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
+- Rewrite the whole line. Keep what still holds from the old line, in its own words, drop what has ended, and leave out what happened when (that is Shared history's job). A date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
 - Keep the line's bullet and label exactly as they are.
+- Each thing is said once. Now, Wants, Hides and Speech don't repeat each other, Shared history, INTIMACY or SOCIAL WORLD.
 
 A LINE IN ANOTHER SECTION
 - Change only its part about ${u}. That part is a sentence of its own, never a clause joined onto another sentence with a comma or a semicolon, and it replaces any earlier words about ${u} in that line. Every other word of the line stays exactly as written.
@@ -1479,8 +1504,9 @@ export function parseOps(reply) {
         const body = m[2];
         const newRaw = inner(body, 'new');
         const findRaw = inner(body, 'find');
-        const textNew = newRaw === null ? '' : stripLineNumbers(newRaw.replace(/^\n+|\s+$/g, ''));
-        const find = findRaw === null ? null : stripLineNumbers(findRaw.trim());
+        // The final read sees the card with [changed] and [new] on the lines just written; a reply may copy them.
+        const textNew = newRaw === null ? '' : stripNewMarks(stripLineNumbers(newRaw.replace(/^\n+|\s+$/g, '')));
+        const find = findRaw === null ? null : stripNewMarks(stripLineNumbers(findRaw.trim()));
         if (type === 'edit' && find === null && !textNew.trim()) type = 'remove';
         if (type === 'edit' && find !== null && !find) continue;
         if (type === 'add' && !textNew.trim()) continue;
@@ -1676,11 +1702,72 @@ export function resolveOps(content, ops, ranges, { dates = null } = {}) {
             // A new relationship entry gets a blank line before its name.
             if (headingInfo(op.result[0]) && !/^\s*[-*•]/.test(op.result[0]) && lines[i] && lines[i].trim()) op.result = ['', ...op.result];
         }
+        // A line that ended with a full stop keeps it.
+        if (op.type === 'edit' && op.result.length === 1 && /\.["”']?\s*$/.test(lines[i]) && /[\p{L}\p{N})\]]$/u.test(op.result[0].trimEnd())) {
+            op.result = [`${op.result[0].trimEnd()}.`];
+        }
         if (dates && dates.size) op.result = op.result.map(l => checkDayLabels(l, dates).line);
         if (op.type === 'edit' && op.result.join('\n') === lines[i]) op.invalid = 'It leaves the line as it is.';
         return op;
     });
-    return groupListItems(content, resolved, dates);
+    return fitListItems(content, groupListItems(content, resolved, dates));
+}
+
+const DATEISH_RE = new RegExp(`^(?:Day\\s+\\d|(?:${WEEKDAYS})\\b|\\d{1,2}\\s+(?:${MONTHS})|(?:${MONTHS})\\b|undated\\b)`, 'i');
+
+/** The source tag at the end of a list item, "(him, Day 12 - Wednesday 28 May)": whether it says who and when. */
+export function sourceTag(line) {
+    const m = String(line ?? '').trim().match(/\(([^()]{2,140})\)\s*[.;]?$/);
+    if (!m) return null;
+    const parts = m[1].split(/\s*,\s*/);
+    return { text: m[1], who: !DATEISH_RE.test(parts[0]), date: parts.some(x => DATEISH_RE.test(x)) };
+}
+
+/** For each line, the "- Knows:" or "- Shared history:" heading line of the list it sits in, if any. */
+function listBlocks(lines) {
+    const of = new Array(lines.length).fill(-1);
+    const indent = l => String(l ?? '').match(/^\s*/)[0].length;
+    for (let i = 0; i < lines.length; i++) {
+        if (!/:\s*$/.test(lines[i]) || !LIST_LABELS.has(fieldLabel(lines[i]))) continue;
+        of[i] = i;
+        for (let k = i + 1; k < lines.length && lines[k].trim() && indent(lines[k]) > indent(lines[i]); k++) of[k] = i;
+    }
+    return of;
+}
+
+/**
+ * Lines added to a Knows or Shared history list get the indentation of the list's first item (op.indentFit), and
+ * a Knows item whose source tag leaves out who told them, where the other items say it, gets a note (op.tagNote).
+ */
+export function fitListItems(content, ops) {
+    const lines = String(content ?? '').split(/\r?\n/);
+    const of = listBlocks(lines);
+    const indentOf = l => String(l ?? '').match(/^\s*/)[0];
+    for (const op of ops) {
+        if (op.invalid || op.type === 'remove' || op.kind !== 'relationships' || !op.result?.length) continue;
+        const head = of[op.index];
+        if (head < 0) continue;
+        const items = [];
+        for (let k = head + 1; k < lines.length && of[k] === head; k++) items.push(k);
+        if (op.type === 'add' && items.length) {
+            const want = indentOf(lines[items[0]]);
+            const base = indentOf(lines[head]).length;
+            op.result = op.result.map((l) => {
+                if (!/^\s*[-*•]\s/.test(l) || indentOf(l).length <= base || indentOf(l) === want || (/:\s*$/.test(l) && LIST_LABELS.has(fieldLabel(l)))) return l;
+                op.indentFit = true;
+                return want + l.trimStart();
+            });
+        }
+        if (fieldLabel(lines[head]) !== 'knows') continue;
+        const others = items.filter(k => k !== op.index).map(k => sourceTag(lines[k]));
+        if (others.length < 2 || others.filter(t => t && t.who).length < others.length * 0.6) continue;
+        const bad = op.result.filter(l => /^\s*[-*•]\s/.test(l) && indentOf(l).length > indentOf(lines[head]).length).find((l) => {
+            const t = sourceTag(l);
+            return !t || !t.who;
+        });
+        if (bad) op.tagNote = `Its source tag doesn't say who told them, as the other Knows items do: "${bad.trim().slice(-80)}"`;
+    }
+    return ops;
 }
 
 const LIST_LABELS = new Set(['knows', 'shared history']);
@@ -1767,11 +1854,12 @@ export function applyOps(content, ops) {
     const after = new Map();
     for (const op of ops) {
         if (op.invalid || !Number.isInteger(op.index)) continue;
+        const result = (op.result || []).map(l => stripNewMarks(l));
         if (op.type === 'add') {
             if (!after.has(op.index)) after.set(op.index, []);
-            after.get(op.index).push(...op.result);
+            after.get(op.index).push(...result);
         } else if (!replace.has(op.index)) {
-            replace.set(op.index, op.type === 'remove' ? [] : op.result);
+            replace.set(op.index, op.type === 'remove' ? [] : result);
         }
     }
     const out = [];
@@ -1839,12 +1927,12 @@ export function opsCheckSystemPrompt(userName, { stale = true } = {}) {
 
 Compare each change with the log and with the rest of the card:
 - LOST: an edit or removal drops a fact from the old line while the log doesn't show that fact stopped being true, and the card doesn't state it anywhere else. A want, like or piece of knowledge replaced by a newer one is lost unless the log shows the old one ended.
-- UNSUPPORTED: the new text states something neither the log, the NOTEBOOK lines, the tracker rows nor the card says: a cause, reason, motive, feeling or detail that was added (why someone came, what they had just done, that something was unannounced or early). Also any detail of how ${u} looks or what they wear or carry.
-- WRONG: the new text contradicts the log or another line of the card: who did what to whom, which act, the order of events, a date, who was there, a name mixed up, or a fact the card states differently elsewhere. Read each change's whole new line (NEW or NEW LINE), not only the replaced words: a clause the change left in place that the log shows is no longer true is WRONG. Two changes that state facts that disagree with each other (one says she left her key behind, another that he set her key on the counter) are WRONG: report it on each of them, saying which the log supports. Also wrong: a line that now says two things that can't both be true (an old part the new fact ends: moving out ends wanting to keep the place; "not the one I'm waiting for" ends wanting someone back; breaking a rule ends keeping it); a secret marked as told or found out when the log shows only something like it happening (crying in front of someone does not tell them about an earlier time she cried); a change to who a secret is hidden from that the person's own Hides line contradicts; something this character told someone written as what they know.
+- UNSUPPORTED: the new text states something neither the log, the NOTEBOOK lines, the tracker rows nor the card says: a cause, reason, motive, feeling or detail that was added (why someone came, what they had just done, that something was unannounced or early). Also any detail of how ${u} looks or what they wear or carry. Also: a habit, pattern or standing arrangement ("keeps Tuesdays", "every visit he …") that the log shows on one day only; a planned event written as if it happened; a trait or behaviour line that no log line shows; a guess, suspicion or joke written as fact; anything that takes for granted an event no log line shows; a manner phrase in a Shared history line ("without performing hurt", "as always"). Tracker rows show the current situation only, and never support a trait, a habit or anything about the past.
+- WRONG: the new text contradicts the log or another line of the card: who did what to whom, which act, the order of events, a date, who was there, a name mixed up, or a fact the card states differently elsewhere. Read each change's whole new line (NEW or NEW LINE), not only the replaced words: a clause the change left in place that the log shows is no longer true is WRONG. Two changes that state facts that disagree with each other (one says she left her key behind, another that he set her key on the counter) are WRONG: report it on each of them, saying which the log supports. Also wrong: a line that now says two things that can't both be true (an old part the new fact ends: moving out ends wanting to keep the place; "not the one I'm waiting for" ends wanting someone back; breaking a rule ends keeping it); a secret marked as told or found out when the log shows only something like it happening (crying in front of someone does not tell them about an earlier time she cried); a change to who a secret is hidden from that the person's own Hides line contradicts; something this character told someone written as what they know; two lines that give different figures for the same thing.
 - TWICE: the new text repeats something the card already says on another line, the same fact told the same way (give that line's number), or another change already adds it. Anything involving ${u} belongs only in the entry for ${u} under RELATIONSHIPS, never in HISTORY or KNOWLEDGE. Not a repeat: the same event in two people's entries when each says what it meant between those two, or a SECRETS line and a Hides line naming the same secret.
 - PASSING: the new text writes a passing state into the card: a mood, where someone is right now, what they are doing that day.
 ${stale ? `
-Then read every line of the card, in every section, against the log and list the lines the log shows are no longer true and that none of the changes fix: where they live and with whom, what they are leaving, a rule already broken, a belief the story disproved, a goal finished or dropped, wanting to keep something they are leaving, a fear of losing what they already gave up, a trait or habit they have now acted against for good. Only lines the log clearly contradicts.
+Then read every line of the card, in every section, against the log and list the lines the log shows are no longer true and that none of the changes fix: where they live and with whom, what they are leaving, a rule already broken, a belief the story disproved, a goal finished or dropped, wanting to keep something they are leaving, a fear of losing what they already gave up, a trait or habit they have now acted against for good. When where they live or who they are with has changed, that includes lines in any section or relationship entry that still assume the old home or relationship, and Knows items a later scene shows the opposite of. Only lines the log clearly contradicts.
 ` : ''}
 ${stale ? `If NOTEBOOK lines are given, check each line that names this character as telling, being told, seeing, overhearing, finding out or knowing something: if the card, with the changes, doesn't hold what it says (in KNOWLEDGE, SECRETS, or the entry for the person it is about; what ${u} told them in the Knows list of the entry for ${u}), report it. A line that only mentions this character as what others talk about is not theirs to hold.
 ` : ''}
@@ -2009,13 +2097,136 @@ export function opRepeats(op, cardAfter, ignoreNames = []) {
     return out;
 }
 
+/** The sentences of a line, without its bullet and field label. */
+function sentencesOf(line) {
+    return String(line ?? '').replace(/^\s*(?:[-*•]|\d+[.)])?\s*(?:[A-Z][A-Za-z' ]{0,40}?:\s+)?/, '')
+        .split(/(?<=[.!?]["”']?)\s+(?=["“(]?\p{Lu})/u).map(x => x.trim()).filter(Boolean);
+}
+
+/**
+ * Where an edit kept a sentence of the old line and put a new sentence next to it that shares no word of substance
+ * with it (a half of an old line stuck onto a new one). A new sentence that starts "With <name>" is the per-person
+ * sentence the prompts ask for, so it doesn't count.
+ * @returns {[string, string] | null} the two sentences, in their order
+ */
+export function joinedSentences(oldLine, newText) {
+    const norm = x => x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const old = new Set(sentencesOf(oldLine).map(norm));
+    const now = String(newText ?? '').split('\n').flatMap(sentencesOf);
+    for (let k = 0; k + 1 < now.length; k++) {
+        const [a, b] = [now[k], now[k + 1]];
+        const keptA = old.has(norm(a));
+        const keptB = old.has(norm(b));
+        if (keptA === keptB) continue;
+        const fresh = keptA ? b : a;
+        if (/^With\s+\p{Lu}/u.test(fresh)) continue;
+        const x = [...sigWords(a)];
+        const y = [...sigWords(b)];
+        // Words count as shared when they start the same (paints, painting).
+        if (!x.length || !y.length || x.some(w => y.some(v => w.slice(0, 5) === v.slice(0, 5)))) continue;
+        return [a, b];
+    }
+    return null;
+}
+
+/**
+ * Lines in one section or relationship entry, after the changes, that say much the same (five or more words of
+ * substance, 70% of the shorter line's), and field labels that appear twice in one entry ("Knows:" twice). Only
+ * pairs where a change wrote at least one of the two lines.
+ * @param {{text: string, origin: object[]}} after from cardAfter
+ * @returns {{ops: number[], where: string, kind: 'repeat'|'label', label: string, lines: [number, number], excerpt: string}[]}
+ */
+export function nearRepeats(after, ignoreNames = []) {
+    const lines = String(after?.text ?? '').split('\n');
+    const labels = lineLabels(after?.text ?? '');
+    const exclude = new Set([...DATE_WORDS, ...ignoreNames.flatMap(n => String(n).toLowerCase().split(/\s+/))]);
+    const sigs = lines.map(l => sigWords(l, exclude));
+    const opOf = (n) => {
+        const o = after?.origin?.[n];
+        return o && 'op' in o ? o.op : null;
+    };
+    const indent = l => l.match(/^\s*/)[0].length;
+    const groups = new Map();
+    lines.forEach((l, n) => {
+        if (!l.trim() || headingInfo(l) || !labels[n]) return;
+        if (!groups.has(labels[n])) groups.set(labels[n], []);
+        groups.get(labels[n]).push(n);
+    });
+    const out = [];
+    for (const [where, idx] of groups) {
+        if (where.includes(' / ')) {
+            const base = Math.min(...idx.map(n => indent(lines[n])));
+            const seen = new Map();
+            for (const n of idx) {
+                const lab = indent(lines[n]) === base ? fieldLabel(lines[n]) : '';
+                if (!lab) continue;
+                const m = seen.get(lab);
+                if (m === undefined) {
+                    seen.set(lab, n);
+                    continue;
+                }
+                const ops = [...new Set([opOf(m), opOf(n)].filter(x => x != null))];
+                if (ops.length) out.push({ ops, where, kind: 'label', label: lines[n].trim().match(/^(?:[-*•]\s*)?([^:]+):/)?.[1] || lab, lines: [m, n], excerpt: lines[n].trim() });
+            }
+        }
+        for (let a = 0; a < idx.length; a++) {
+            for (let b = a + 1; b < idx.length; b++) {
+                const [i, j] = [idx[a], idx[b]];
+                const ops = [...new Set([opOf(i), opOf(j)].filter(x => x != null))];
+                if (!ops.length) continue;
+                const shared = overlap(sigs[i], sigs[j]);
+                if (shared < 5 || shared / Math.min(sigs[i].size, sigs[j].size) < 0.7) continue;
+                out.push({ ops, where, kind: 'repeat', label: '', lines: [i, j], excerpt: closestSentence(lines[opOf(i) != null ? j : i], lines[opOf(i) != null ? i : j]) });
+            }
+        }
+    }
+    return out;
+}
+
+/** Tier sizes from the card template, in tokens. A lead's warning size is a setting: its template size is a minimum. */
+export const TIER_SIZES = Object.freeze({ minor: 700, supporting: 1800 });
+
+const cardTokens = text => Math.round(String(text ?? '').length / 3.8);
+
+/**
+ * The card's tier and the size it gets a warning at. The tier is the one its first lines name ("— Lead
+ * character"), or else comes from the size of the card before its first update: up to about 900 tokens minor, up
+ * to about 2,300 supporting, anything larger lead.
+ * @returns {{tier: 'minor'|'supporting'|'lead', limit: number, named: boolean}} limit 0: no warning
+ */
+export function cardTier(original, lead = 7000) {
+    const text = String(original ?? '');
+    const named = text.split(/\r?\n/).slice(0, 3).join(' ').match(/\b(minor|supporting|lead)\s+character\b/i);
+    const t = cardTokens(text);
+    const tier = named ? named[1].toLowerCase() : t <= 900 ? 'minor' : t <= 2300 ? 'supporting' : 'lead';
+    return { tier, limit: tier === 'lead' ? Math.max(0, Number(lead) || 0) : TIER_SIZES[tier], named: !!named };
+}
+
+/**
+ * Size warnings for a card as it will be saved: over its tier's limit, or the entry for the player character over
+ * a share of that limit. Warnings only; nothing is cut.
+ * @returns {{tokens: number, entryTokens: number, warnings: string[]}}
+ */
+export function sizeWarnings(text, { tier = 'lead', limit = 0, personaNames = [], share = 30 } = {}) {
+    const tokens = cardTokens(text);
+    const lines = String(text ?? '').split(/\r?\n/);
+    const entry = [...personaEntryLines(text, personaNames)].map(i => lines[i]).join('\n');
+    const entryTokens = entry ? cardTokens(entry) : 0;
+    const warnings = [];
+    if (limit && tokens > limit) warnings.push(`Over the ${tier} card warning of ${limit.toLocaleString('en-US')} tokens (≈${tokens.toLocaleString('en-US')}).`);
+    const cap = limit && share ? Math.round(limit * share / 100) : 0;
+    if (cap && entryTokens > cap) warnings.push(`The entry for ${personaNames[0] || 'the player character'} is ≈${entryTokens.toLocaleString('en-US')} tokens, over ${share}% of the card's limit (${cap.toLocaleString('en-US')}).`);
+    return { tokens, entryTokens, warnings };
+}
+
 /**
  * Warnings for one change, and whether it should come unticked.
  * @param {object} op a resolved op
- * @param {{personaNames?: string[]}} opts
+ * @param {{personaNames?: string[], dates?: Map, original?: Set<string>}} opts original: the trimmed lines of the
+ *   card before its first update in this chat (without the entry for the player character, which is written in play)
  * @returns {{warnings: string[], untick: boolean}}
  */
-export function opWarnings(op, { personaNames = [], dates = null } = {}) {
+export function opWarnings(op, { personaNames = [], dates = null, original = null } = {}) {
     const warnings = [];
     const problems = []; // rule breaks: sent to the fix step, and unticked if they are still there
     let untick = false;
@@ -2060,13 +2271,18 @@ export function opWarnings(op, { personaNames = [], dates = null } = {}) {
     for (const mm of checkDayLabels(newText, dates).mismatches) {
         if (!oldBad.has(mm.found)) problem(`"${mm.found}" doesn't match the chat headers, which have "${mm.want}".`);
     }
+    if (op.tagNote) warnings.push(op.tagNote);
     if (op.type === 'edit') {
         const cut = cutPhrases(oldText, newText);
         const gone = droppedTerms(oldText, newText);
-        if (cut.words >= 4) {
-            const shown = cut.phrases.map(x => `"${x.length > 120 ? `${x.slice(0, 120)}…` : x}"`).slice(0, 3).join(', ');
-            warnings.push(`Cuts from the line: ${shown}${cut.phrases.length > 3 ? ' …' : ''}`);
+        const shownCut = () => cut.phrases.map(x => `"${x.length > 120 ? `${x.slice(0, 120)}…` : x}"`).slice(0, 3).join(', ') + (cut.phrases.length > 3 ? ' …' : '');
+        if (original && original.has(String(oldText).trim()) && cut.words >= 3) {
+            problem(`Cuts words from the original card: ${shownCut()}. Keep the author's words unless the log shows they are no longer true.`);
+        } else if (cut.words >= 4) {
+            warnings.push(`Cuts from the line: ${shownCut()}`);
         } else if (gone.length) warnings.push(`No longer says: ${gone.slice(0, 8).join(', ')}${gone.length > 8 ? '…' : ''}`);
+        const joined = joinedSentences(oldText, newText);
+        if (joined) warnings.push(`Joins two sentences that may not belong together: "${joined[0].slice(0, 100)}" + "${joined[1].slice(0, 100)}"`);
     }
     const chain = t => (String(t).match(/\bsince\b|\bDay \d+\b/g) || []).length;
     if (['now', 'wants'].includes(fieldLabel(op.result[0] || '')) && chain(newText) >= 3 && chain(newText) > chain(oldText)) {
@@ -2283,7 +2499,7 @@ export function newCardCheckSystemPrompt(userName) {
     return `You check a new character card that was written from a roleplay. You don't rewrite it; you only report. You get the card and its sources: the log of what happened with the character, their own lines, and the game's notebook and tracker rows.
 
 Report:
-- UNSUPPORTED: anything the card states that the sources don't show: invented backstory, family, history, traits, looks, relationships, motives, or a sample line that isn't one of their own lines.
+- UNSUPPORTED: anything the card states that the sources don't show: invented backstory, family, history, traits, looks, relationships, motives, or a sample line that isn't one of their own lines. Also: a habit shown on one day only; a planned event written as if it happened; a guess, suspicion or joke written as fact. Tracker rows show the current situation only, and never support a trait, a habit or anything about the past.
 - WRONG: anything the sources contradict: who did what to whom, which act, a date, a name mixed up.
 - MISSING: a lasting fact from the sources that the card needs and doesn't have: who they are, what they want, how they talk, what they know about ${u}, a notebook row where they tell, are told, see or find out something.
 - RULE: a rule of the card template broken: interpretation instead of events, words that count from a day (today, yesterday, "three days ago"), a clock time, their current mood or whereabouts, a meta-instruction, a list of things they avoid, a card well past its tier's size.

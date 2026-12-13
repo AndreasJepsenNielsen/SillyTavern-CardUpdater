@@ -29,12 +29,21 @@ Pick one under **Connection source**:
 
 None of them sends your chat preset's prompts. Max tokens counts the model's thinking too, so keep it high.
 
-**Thinking** (direct connection, sent as OpenRouter's reasoning setting): Medium for reading the story and for the
-check pass, High for updating, fixing and tightening a card. Low thinking mixed up who did what.
+**Thinking** (direct connection): Low, Medium or High, sent as OpenRouter's reasoning effort
+(`reasoning: {effort: …}`). The level only sets the effort; thinking is never turned off, Test connection included
+(it uses the level for reading the story), so models that can't think "off" (full GLM 5.3 and 5.4) work. Older
+settings of Off or Model default become Medium. Medium for reading the story and for the check pass, High for
+updating, fixing and tightening a card. Low thinking mixed up who did what.
+
+**Extra body parameters** (direct connection): YAML or JSON added to every request, like SillyTavern's Include
+Body Parameters, for whatever a provider or model needs, for example `thinking: {type: enabled}` or a provider
+order. It goes in last, so it can add or replace any field; a field set to `null` is left out of the request
+(`reasoning: null` for a provider that rejects the effort field). A field that doesn't parse shows under the box,
+and requests stop with that message until it's fixed. No model name is built in: the model fields are settings,
+and their placeholders are only examples.
 
 **Model for updating and tightening** (also used for fixing): leave empty to use the same model for every step, or put a stronger model
-here (for example `z-ai/glm-5.3`) and keep a fast one above for reading the story. A model that can't think "off" (OpenRouter answers "Reasoning is mandatory") gets
-Low instead of Off, remembered per model. Temperature defaults to 0.8;
+here (for example `z-ai/glm-5.3`) and keep a fast one above for reading the story. Temperature defaults to 0.8;
 GLM's reasoning models get stuck in loops more easily at low temperatures.
 
 **Loop guard**: if the model's thinking or reply starts repeating itself, the request is stopped right away and
@@ -153,11 +162,36 @@ also when the model writes it the other way. Notebook rows the check finds missi
   or a semicolon.
 - The latest word wins. Within a scene, a later order or answer replaces an earlier one, and an order given for
   one scene ("no talking" during sex) is not stored as a standing rule unless the story makes it one.
-- Now and Wants say how things stand today, not a chain of "since Day 6 …; since Day 7 …".
+- Now, Wants, Hides and Speech say how things stand today, in two to five plain sentences. To change one, the
+  whole line is rewritten from how the newest scene ended: never a clause added to the end, never a chain of
+  "since Day 6 …; since Day 7 …". An event goes in Shared history, dated, and in one behaviour line only if it
+  changes how they act from now on; those lines never retell it.
+- A plan or a date set for later stays a dated plan in Shared history. It becomes an event only where a later scene
+  shows it happen, and a habit only where the story shows it on more than one day. One act is history, not
+  behaviour, unless the character says it's theirs ("always", "I like it when").
+- What a character thinks, guesses, suspects or jokes is not a fact. A suspicion is written as one, or as a
+  question in their own words; a joke said once stays that day's words. The game's thought rows are not sent to
+  the update at all. Every new trait or behaviour line needs a log line that shows it.
+- A Shared history line says what happened and what was said, never how the character took it as a trait
+  ("without performing hurt", "as always").
+- Contacts are counted by occasion, never by message bubble: "texted him on Day 32 and Day 33", never "five times"
+  or "has not stopped since".
+- Where your persona stands with the character and the terms he set (what he will and won't do, what he is or
+  isn't jealous of, his rules for the two of them) always go in the Knows list of their entry for you, dated, even
+  when said in passing, and stay until he takes them back on screen. Knows holds only what they learned about you;
+  what they told you about themselves is Shared history.
+- Shared history keeps the beats later scenes call back to and the ones that changed where the two stand (about
+  five). When one is added, older lines nothing later refers to go, and the reason says so; what was learned from
+  them stays under Knows.
+- A number (money, a count, an age) for one thing lives on one line; other lines name the thing without it.
+- A line rewritten whole keeps every clause the story hasn't contradicted word for word, punctuation included.
 - A named person the character now has lasting dealings with gets their own entry under RELATIONSHIPS.
 - New dated lines go in date order (by day number, calendar date and time of day); a line the model put in the
   wrong place is moved, and the review says so.
-- On a card over its size limit, every lasting fact still goes in, as short as it can be; Tighten makes room.
+- On a card over its size warning, every lasting fact still goes in, as short as it can be; Tighten makes room.
+- When where they live or who they are with changes, the pass for lines no longer true goes through every
+  section and every relationship entry for lines that still assume the old home or relationship, and tests the
+  Knows lines against later scenes.
 - Dates are the story's named days as the chat headers write them. Words that count from a day (yesterday,
   tonight, "four days clean") are flagged.
 - PERSONALITY only changes when the story shows a lasting change. Those rows are unticked by default and flagged.
@@ -177,6 +211,15 @@ unticked.
 - **rule:** a clock time, words that count from a day, `[check: …]`, or a day label whose number and date don't
   match the chat headers;
 - what an edit cuts from its line ("Cuts from the line: …"), or names and numbers it no longer has;
+- **rule:** three or more words cut from a line of the original card, the card as it was before its first update
+  in this chat ("Cuts words from the original card: …"). The entry for your persona is written in play, so it
+  doesn't count. A line that ended with a full stop keeps it;
+- an edit that keeps a sentence of the old line next to a new sentence with no word in common ("Joins two
+  sentences that may not belong together");
+- two lines in one section or relationship entry, after the ticked changes, that share most of their words, or a
+  field label twice in one entry ("Knows:" twice); the review head counts them;
+- a Knows item whose source tag leaves out who told them, where the other items say it. A line added to a Knows or
+  Shared history list gets the indentation of the list's first item, with a note;
 - **rule:** a new line over 50 words, or a line that grows a lot;
 - a new line that is mostly the same words as another line of the card, with that line's closest sentence;
 - a line number that was off by one and was moved to the line it plainly fits, or a dated line put in date order;
@@ -242,8 +285,9 @@ marked. It fixes:
 - list items indented differently.
 
 A fix to a line a change wrote revises that change ("Tidied in the final read…"); a fix to a line already on the
-card is a change of its own ("From the final read of the whole card"). It adds no facts. Turn it off with **Read
-the whole card at the end**.
+card is a change of its own ("From the final read of the whole card"). It adds no facts. The `[changed]` and
+`[new]` marks it reads are taken off any line a reply copies them onto, and again on save, so they never reach the
+card. Turn it off with **Read the whole card at the end**.
 
 If the model you use for updating isn't up to these two steps, set **Model for updating and tightening** to a
 bigger one (GLM 5.3 instead of GLM 5.3 Flash); reading the story keeps the cheaper model.
@@ -285,8 +329,14 @@ Anything involving your persona lives only in their entry for you, even when oth
 with another person who has an entry goes in that person's entry; HISTORY only gets life changes and events with
 nobody who has an entry.
 
-Updates are told the card's size and the **Card size limit** (5,000 tokens by default, the template's limit for a
-lead): an update may not take a card over it, and a card that is already over only gets what is essential. They
+The size check warns and never cuts anything. A card's tier is the one its first lines name ("— Lead character"),
+or else comes from its size before its first update in this chat: up to about 900 tokens minor (warning at 700),
+up to about 2,300 supporting (warning at 1,800), anything larger lead, with the warning at **Lead card warning at**
+(7,000 tokens by default; the template's 5,000 for a lead is a minimum, not a ceiling; 0 turns it off). The list
+and the review show the card against its warning size, and the review also warns when the entry for your persona
+passes **Persona entry warning at** (30% of the card's limit by default). Updates are told the card's size and
+that limit: an update may not take a card over it, and a card that is already over still gets every lasting fact,
+as short as it can be. They
 also say each thing once (anything with your persona only in the entry for you, events in HISTORY, Knowledge only
 what isn't already an event) and write one event per line, as one plain sentence.
 

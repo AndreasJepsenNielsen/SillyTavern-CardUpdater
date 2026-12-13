@@ -29,9 +29,6 @@ export class ModelError extends Error {
     }
 }
 
-/** The endpoint refused to turn thinking off for this model. */
-export class ThinkingRequiredError extends Error {}
-
 /**
  * True when the end of the text is repeating itself: its last stretch already appears at least three times
  * in the stretch before it. A model caught in a loop writes the same paragraph over and over.
@@ -110,15 +107,166 @@ export async function readStream(response, onProgress) {
     return { content, reasoningChars, reasoningTail: reasoning.slice(-3000), finishReason };
 }
 
-/** The OpenRouter `reasoning` field for a thinking setting, or null to leave it to the model. */
+/** Thinking levels the settings offer. Thinking is never turned off: the level only sets the effort. */
+export const THINKING_LEVELS = ['low', 'medium', 'high'];
+
+/** The OpenRouter `reasoning` field for a thinking level: the effort only. Anything else counts as medium. */
 export function reasoningField(level) {
-    switch (level) {
-        case 'off': return { enabled: false };
-        case 'low':
-        case 'medium':
-        case 'high': return { effort: level };
-        default: return null;
+    return { effort: THINKING_LEVELS.includes(level) ? level : 'medium' };
+}
+
+// ---------------------------------------------------------------- extra body parameters
+
+function parseScalar(raw) {
+    const s = String(raw ?? '').trim();
+    if (s === '') return '';
+    if (s.startsWith('"')) return JSON.parse(s);
+    if (s.startsWith('\'') && s.endsWith('\'') && s.length >= 2) return s.slice(1, -1).replace(/''/g, '\'');
+    if (/^(true|false)$/i.test(s)) return s.toLowerCase() === 'true';
+    if (/^(null|~)$/i.test(s)) return null;
+    if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(s)) return Number(s);
+    return s;
+}
+
+/** Reads a flow value: {a: b, c: [1, 2]}, quoted or bare words. */
+function parseFlow(src) {
+    const s = String(src);
+    let i = 0;
+    const fail = (what) => { throw new Error(`${what} at "${s.slice(i, i + 20)}"`); };
+    const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+    const token = (stops) => {
+        ws();
+        if (s[i] === '"' || s[i] === '\'') {
+            const q = s[i];
+            let j = i + 1;
+            while (j < s.length && (s[j] !== q || (q === '"' && s[j - 1] === '\\') || (q === '\'' && s[j + 1] === '\'' && ++j))) j++;
+            if (j >= s.length) fail('Unclosed quote');
+            const raw = s.slice(i, j + 1);
+            i = j + 1;
+            return { quoted: true, value: parseScalar(raw) };
+        }
+        let j = i;
+        while (j < s.length && !stops.includes(s[j])) j++;
+        const raw = s.slice(i, j).trim();
+        i = j;
+        return { quoted: false, raw };
+    };
+    const value = () => {
+        ws();
+        if (s[i] === '{') {
+            i++;
+            const out = {};
+            ws();
+            if (s[i] === '}') { i++; return out; }
+            for (;;) {
+                const k = token([':', ',', '}']);
+                ws();
+                if (s[i] !== ':') fail('Expected ":"');
+                i++;
+                out[k.quoted ? String(k.value) : k.raw] = value();
+                ws();
+                if (s[i] === ',') { i++; continue; }
+                if (s[i] === '}') { i++; return out; }
+                fail('Expected "," or "}"');
+            }
+        }
+        if (s[i] === '[') {
+            i++;
+            const out = [];
+            ws();
+            if (s[i] === ']') { i++; return out; }
+            for (;;) {
+                out.push(value());
+                ws();
+                if (s[i] === ',') { i++; continue; }
+                if (s[i] === ']') { i++; return out; }
+                fail('Expected "," or "]"');
+            }
+        }
+        const t = token([',', '}', ']']);
+        return t.quoted ? t.value : parseScalar(t.raw);
+    };
+    const v = value();
+    ws();
+    if (i < s.length) fail('Unexpected text');
+    return v;
+}
+
+function valueOf(raw) {
+    const s = String(raw ?? '').trim();
+    return s.startsWith('{') || s.startsWith('[') ? parseFlow(s) : parseScalar(s.replace(/\s+#.*$/, ''));
+}
+
+/** Block YAML: "key: value", nested maps by indentation, "- item" lists. */
+function parseBlock(lines) {
+    let i = 0;
+    const indentOf = l => l.match(/^ */)[0].length;
+    const node = (indent) => {
+        if (i < lines.length && /^\s*-(\s|$)/.test(lines[i]) && indentOf(lines[i]) === indent) {
+            const out = [];
+            while (i < lines.length && indentOf(lines[i]) === indent && /^\s*-(\s|$)/.test(lines[i])) {
+                const rest = lines[i].trim().slice(1).trim();
+                i++;
+                if (rest) out.push(valueOf(rest));
+                else out.push(i < lines.length && indentOf(lines[i]) > indent ? node(indentOf(lines[i])) : null);
+            }
+            return out;
+        }
+        const out = {};
+        while (i < lines.length && indentOf(lines[i]) === indent) {
+            const line = lines[i].trim();
+            const m = line.match(/^("[^"]*"|'[^']*'|[^:]+?)\s*:(?:\s+(.*))?$/);
+            if (!m) throw new Error(`Can't read "${line}"`);
+            const key = /^["']/.test(m[1]) ? String(parseScalar(m[1])) : m[1].trim();
+            i++;
+            if (m[2] !== undefined && m[2].trim() !== '') out[key] = valueOf(m[2]);
+            else out[key] = i < lines.length && indentOf(lines[i]) > indent ? node(indentOf(lines[i])) : null;
+        }
+        if (i < lines.length && indentOf(lines[i]) > indent) throw new Error(`Unexpected indentation at "${lines[i].trim()}"`);
+        return out;
+    };
+    const first = lines.length ? indentOf(lines[0]) : 0;
+    const out = node(first);
+    if (i < lines.length) throw new Error(`Unexpected indentation at "${lines[i].trim()}"`);
+    return out;
+}
+
+/**
+ * Reads the Extra body parameters field: JSON, or YAML the way SillyTavern's "Include Body Parameters" takes it
+ * ("thinking: {type: enabled}"). @returns {{value: object, error: string}}
+ */
+export function parseBodyParams(text) {
+    const src = String(text ?? '').replace(/\t/g, '  ');
+    if (!src.trim()) return { value: {}, error: '' };
+    try {
+        let value;
+        const trimmed = src.trim();
+        if (trimmed.startsWith('{')) {
+            try {
+                value = JSON.parse(trimmed);
+            } catch {
+                value = parseFlow(trimmed);
+            }
+        } else {
+            value = parseBlock(src.split(/\r?\n/).filter(l => l.trim() && !/^\s*#/.test(l)));
+        }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return { value: {}, error: 'Extra body parameters must be a set of fields (key: value).' };
+        return { value, error: '' };
+    } catch (err) {
+        return { value: {}, error: `Extra body parameters: ${err?.message || err}` };
     }
+}
+
+const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Merges extra fields into a request body. A field set to null is removed. @returns {object} the body */
+export function mergeBody(body, extra) {
+    for (const [k, v] of Object.entries(extra || {})) {
+        if (v === null) delete body[k];
+        else if (isPlainObject(v) && isPlainObject(body[k])) mergeBody(body[k], v);
+        else body[k] = isPlainObject(v) ? mergeBody({}, v) : v;
+    }
+    return body;
 }
 
 async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reasoning, model } = {}) {
@@ -134,10 +282,12 @@ async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reas
         temperature: Number.isFinite(Number(s.temperature)) ? Number(s.temperature) : 0.8,
         stream: true,
     };
-    const thinking = reasoningField(reasoning);
-    if (thinking) body.reasoning = thinking;
+    body.reasoning = reasoningField(reasoning);
     const limit = Number(maxTokens ?? s.maxTokens) || 0;
     if (limit > 0) body.max_tokens = limit;
+    const extra = parseBodyParams(s.bodyParams);
+    if (extra.error) throw new Error(extra.error);
+    mergeBody(body, extra.value);
 
     let response;
     if (isLocalUrl(endpoint)) {
@@ -154,9 +304,6 @@ async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reas
     if (!response.ok) {
         const text = await response.text().catch(() => '');
         if (response.status === 401) throw new Error('The endpoint answered 401 Unauthorized. Check the API key.');
-        if (response.status === 400 && thinking?.enabled === false && /reasoning[\s\S]{0,80}(mandatory|required|cannot be disabled)/i.test(text)) {
-            throw new ThinkingRequiredError(`${modelName} can't have thinking turned off.`);
-        }
         throw new Error(`The endpoint answered ${response.status}: ${text.slice(0, 300)}`);
     }
     const { content, reasoningChars, reasoningTail, finishReason } = await readStream(response, onProgress);
@@ -212,7 +359,7 @@ export async function send(s, system, user, opts = {}) {
 }
 
 export async function testConnection(s) {
-    const reply = await send(s, 'You are a connection test.', 'Reply with exactly: CONNECTION_OK', { maxTokens: s.source === 'openai' ? 2000 : 200, reasoning: 'off' });
+    const reply = await send(s, 'You are a connection test.', 'Reply with exactly: CONNECTION_OK', { maxTokens: s.source === 'openai' ? 4000 : 200, reasoning: 'low' });
     return reply.trim().slice(0, 100);
 }
 
