@@ -462,7 +462,7 @@ const DECIDES = {
     portrait: ['how each listed line reads now, from the scenes', 'each listed line is written'],
     check: ['which of the changes break a rule, each problem named once', 'every change has been read once'],
     fix: ['for each listed problem, one fix, drop or keep', 'every listed problem has its answer'],
-    coherence: ['which lines of the card clash or don\'t read', 'the card has been read once, top to bottom'],
+    coherence: ['which [changed] and [new] lines clash or don\'t read', 'each [changed] and [new] line has been read once'],
     cut: ['which candidates can go', 'every candidate has been looked at once'],
 };
 
@@ -926,7 +926,7 @@ export function fixSystemPrompt(userName, { portrait = false } = {}) {
     const u = userName || 'the player character';
     return `You proposed changes to one character card for a long-running roleplay. A checker compared them with the log and with the card and found problems. Fix them. The roleplay model reads this card on every turn and treats it as the truth about the character. Line numbers always refer to the card as it is now, before any change.
 
-${updateRules(u, { portrait })}
+${updateRules(u, { portrait, stale: false })}
 
 WHAT TO RETURN
 For each change the checker flagged, return one of these:
@@ -937,7 +937,7 @@ ${CHANGE_FORMAT.replace(/<change type/g, '<change op="3" type')}
 For the notebook lines the checker found missing: put them on the card in the places the NOTEBOOK rule above gives them. All the items that go in the same block are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that block, with missing set to all their numbers (<change missing="1,3,4" type="add" after="80">). When the entry for ${u} has no Knows section yet, that change starts with the heading line "- Knows:".
 For each stance under STANCES THE CARD DOESN'T HOLD YET: add it to the Knows list of the entry for ${u}, his words in quotes, with its date. All of them are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that Knows list, with stance set to all their numbers (<change stance="1,2" type="add" after="80">). A stance is never left out.
 For each line under LINES ALREADY ON THE CARD THAT BREAK A RULE: a change without op that fixes what is named, with lint set to the line's number (<change lint="19" type="edit" line="19">). Change only the words that break the rule: every other word of the line stays exactly as it is (use <find> for the words you change). For a line that says the same thing as another line of its section, keep the event in the first line and say the rest of this one without it, in the past tense where it has ended ("Her terms with him were: …").
-For each line under LINES WRITTEN BEFORE THE CHANGE: cut the clause that is no longer true or put it in the past tense, keeping every other word (<change before="19" type="edit" line="19">), or remove the line when all of it rested on what ended (<change before="19" type="remove" line="19">). Never restate the event that ended it. When it still holds, name the log line from that day or later that shows it: <holds line="19">L12</holds>. When you are unsure: <holds line="19">unsure</holds>, and the line stays as it is.
+For each line under LINES WRITTEN BEFORE THE CHANGE: cut the clause that is no longer true or put it in the past tense, keeping every other word (<change before="19" type="edit" line="19">), or remove the line when all of it rested on what ended (<change before="19" type="remove" line="19">). Never restate the event that ended it. When what ended doesn't touch what the line says: <holds line="19">untouched</holds>; don't look for a log line to back it. When it still holds and a log line from that day or later shows it: <holds line="19">L12</holds>. When you are unsure: <holds line="19">unsure</holds>, and the line stays as it is; the moment you go back on a line, write unsure and go on.
 For each stale line the checker listed: a change without op that makes the line true again, with stale set to the line's number (<change stale="19" type="edit" line="19">), keeping every part of the line that still holds. Changes outside SECTIONS YOU MAY UPDATE are reviewed by hand. If the checker was wrong about the line, keep it by naming the log line that shows it still holds: <holds line="19">L12</holds>. A stale line with no change and no <holds> stays as it is and is listed for the player.
 Fix only what the checker found. The changes it didn't flag are kept as they are, so don't repeat them and don't add what they already add.`;
 }
@@ -962,7 +962,9 @@ export function fixUserPrompt({ card, title, sections, log, trackers, storyDate,
     if (stances.length) parts.push(`STANCES THE CARD DOESN'T HOLD YET (where he stands, or a term he set, in his words):\n${stances.map((m, k) => `${k + 1}. ${m}`).join('\n')}`);
     if (lint.length) parts.push(`LINES ALREADY ON THE CARD THAT BREAK A RULE:\n${lint.map(x => `line ${x.line} (${x.label}): ${x.text}\n  -> ${x.problem}`).join('\n')}`);
     if (before.length) parts.push(`LINES WRITTEN BEFORE THE CHANGE${changeDay ? ` ON ${changeDay}` : ''} (something they may rest on ended or changed; rewrite, remove, or keep with a log line from ${changeDay || 'that day'} or later):\n${before.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()}`).join('\n')}`);
-    parts.push(`Fix the flagged changes, the stale lines, the missing notebook lines${stances.length ? ', the missing stances' : ''}${lint.length ? ', the lines that break a rule' : ''}${before.length ? ', the lines written before the change' : ''}. Return only <change>, <drop>, <keep>${before.length ? ' and <holds>' : ''} blocks.`);
+    // (0.15.10) Name only what this request holds: the fix goes out in parts, side by side.
+    const todo = [found.length ? 'the flagged changes' : '', stale.length ? 'the stale lines' : '', missing.length ? 'the missing notebook lines' : '', stances.length ? 'the missing stances' : '', lint.length ? 'the lines that break a rule' : '', before.length ? 'the lines written before the change' : ''].filter(Boolean);
+    parts.push(`Fix ${todo.length ? todo.join(', ') : 'what is listed'}, and nothing else: other requests handle the rest at the same time. Return only <change>, <drop>, <keep>${before.length || stale.length ? ' and <holds>' : ''} blocks.`);
     return parts.join('\n\n');
 }
 
@@ -1663,7 +1665,7 @@ export function coherenceSystemPrompt(userName) {
     const u = userName || 'the player character';
     return `You read a character card the way the roleplay model will read it after an update, and fix what doesn't hold together. The model reads the whole card on every turn and plays the character from it, so a line that contradicts another, or reads as two sentences glued together, makes it play the character wrong.
 
-Lines marked [changed] or [new] were just written by the update; the rest were already on the card.
+Lines marked [changed] or [new] were just written by the update; the rest were already on the card. Read each [changed] and [new] line once, in order, against the lines of its own section or entry and the lines that name the same person or thing. Lines nobody changed are fixed only where one of them clashes with a [changed] or [new] line; don't read them against each other.
 
 FIND
 - A splice: a line that joins two sentences with a comma or a semicolon, or a clause about one person stuck onto a sentence about something else ("on the back foot she promises; with ${u}, since Day 9, the soft voice instead"). Make each its own sentence, on the same line: never split one line of a list into two.
@@ -1671,7 +1673,7 @@ FIND
 - A clash: two lines that can't both be true (one says she speaks only when he asks, another that she talks all the time; one says she hides the money from him, another that he knows). The [changed] and [new] lines hold the newest facts: change the older line to agree, or cut the part of it that no longer holds.
 - Leftovers: a line that still describes the character with someone as they were before, after that person's entry says it changed; words left over from an older version (a trailing name, half a sentence, a clause that no longer fits the line).
 - The same fact told the same way on two lines: keep it in its home (anything about one person in that person's entry) and cut it elsewhere.
-- Shorthand only someone who saw the scene would understand ("the kitchen, the fraud chair and the drawer"): write out what it refers to, if the card says it somewhere; otherwise leave it.
+- Shorthand only someone who saw the scene would understand ("the kitchen, the fraud chair and the drawer"): write out what it refers to, if a nearby line of the card says it; otherwise leave it.
 - Items of one list indented differently from each other: make them match the first item.
 
 CHANGE AS LITTLE AS YOU CAN
@@ -1695,7 +1697,7 @@ export function coherenceUserPrompt({ card, title, storyDate = '', days = '' }) 
         `CHARACTER CARD AS IT WILL READ: ${title} (each line starts with its number; [changed] and [new] mark what the update wrote)\n<card>\n${card}\n</card>`,
         ...(storyDate ? [`CURRENT STORY DATE: ${storyDate}`] : []),
         ...(days ? [days] : []),
-        'Read the whole card and fix what does not hold together. Return only <change> blocks, or <none/>.',
+        'Read each [changed] and [new] line in its place and fix what does not hold together. Return only <change> blocks, or <none/>.',
     ].join('\n\n');
 }
 
@@ -2564,7 +2566,7 @@ export function opsCheckSystemPrompt(userName, { stale = true, notebook = stale 
     const u = userName || 'the player character';
     return `You check proposed changes to a character card for a long-running roleplay. You don't write changes; you only report problems. You get the card with numbered lines, the log of what happened that the changes were written from (and the game's NOTEBOOK lines and tracker rows, if any), and the list of changes. The NOTEBOOK is a source just like the log: a change that puts a notebook line on the card, also an older one the log doesn't cover, is supported.
 
-Compare each change with the log and with the rest of the card:
+Compare each change with its SOURCE, the log, and the lines listed under it as AGAINST. Code has already compared every new line with the rest of the card (repeats, retold events, dates, order, counts, quotes), so don't search the card for those; the card is there so you can read a line in its place. Report a problem only when you are sure of it; when you are not, leave the change alone.
 - LOST: an edit or removal drops a fact from the old line while the log doesn't show that fact stopped being true, and the card doesn't state it anywhere else. A want, like or piece of knowledge replaced by a newer one is lost unless the log shows the old one ended.
 - UNSUPPORTED: the new text states something neither the log, the NOTEBOOK lines, the tracker rows nor the card says: a cause, reason, motive, feeling or detail that was added (why someone came, what they had just done, that something was unannounced or early). Also any detail of how ${u} looks or what they wear or carry. Also: a habit, pattern or standing arrangement ("keeps Tuesdays", "every visit he …") that the log shows on one day only; a planned event written as if it happened; a trait or behaviour line that no log line shows; a trait, a habit or a "how she is" clause drawn from one scene, in any section, Now and Wants included (Now says where things stand: who is with whom, what is settled, what is still open; never a trait from one moment); a guess, suspicion or joke written as fact; anything that takes for granted an event no log line shows; a manner phrase in a Shared history line ("without performing hurt", "as always"). Tracker rows show the current situation only, and never support a trait, a habit or anything about the past.
 - WRONG: the new text contradicts the log or another line of the card: who did what to whom, which act, the order of events, a date, who was there, a name mixed up, or a fact the card states differently elsewhere. Read each change's whole new line (NEW or NEW LINE), not only the replaced words: a clause the change left in place that the log shows is no longer true is WRONG. Two changes that state facts that disagree with each other (one says she left her key behind, another that he set her key on the counter) are WRONG: report it on each of them, saying which the log supports. Also wrong: a line that now says two things that can't both be true (an old part the new fact ends: moving out ends wanting to keep the place; "not the one I'm waiting for" ends wanting someone back; breaking a rule ends keeping it); a secret marked as told or found out when the log shows only something like it happening (crying in front of someone does not tell them about an earlier time she cried); a change to who a secret is hidden from that the person's own Hides line contradicts; something this character told someone written as what they know; two lines that give different figures for the same thing. Also wrong: a new or changed line that can't be true together with one of the lines listed under it as AGAINST (quote both), unless its SOURCE quotes words that show the other line ended. Also wrong: a sentence that joins two events, or the halves of two old lines, into one. Also wrong: a line that says more than, or something other than, what its SOURCE says. Compare the line with the quoted words, not with what you remember of the story (an order about the conversation written as a fact about the person it names; a count, a time or a plan the source doesn't have).
@@ -2961,8 +2963,8 @@ export function cutSystemPrompt(userName) {
     return `A character card for a long-running roleplay is over its size. You choose which of the listed lines to cut. The roleplay model reads the whole card on every turn, so a line that says nothing new costs on every reply.
 
 CUT A LINE ONLY WHEN
-- it is a history beat that nothing later refers to: no other line of the card, and no later scene, calls back to it (its words or its event); or
-- another line of the card already holds its fact: quote that line.
+- it is a history beat that nothing later refers to: code has already checked the card and the later scenes for call-backs, so don't search them; or
+- the one line it is listed as much like already holds its fact: quote that line. Compare it with that line only.
 Never cut a line that holds something no other line has: a fact, a stance of ${u}'s, a want, a fear, a secret, words someone said that the card keeps nowhere else. When in doubt, keep it.
 
 WHAT TO RETURN
