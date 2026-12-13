@@ -145,6 +145,116 @@ export function canonOp(content, storyDate) {
     return { ...base, type: 'add', index: at, line: at + 1, oldLine: lines[at], result: lines[at].trim() ? ['', ...body] : body, reason: `The card had no CANON POINT; adds one marking it as updated to ${date}.` };
 }
 
+// ---------------------------------------------------------------- where a run starts reading
+
+/** The date a card's CANON POINT says it was updated to ("updated with the story up to Day 34 - …"), or ''. */
+export function canonStamp(content) {
+    const lines = String(content ?? '').split(/\r?\n/);
+    const canon = sectionRanges(content).find(r => r.kind === 'canon');
+    if (!canon) return '';
+    const m = lines.slice(canon.start, canon.end).join('\n').match(/updated with the story up to ([^.\n]+)\./i);
+    return m ? m[1].trim() : '';
+}
+
+const HEADER_DAY_RE = /🗓️\s*Day\s+(\d+)/u;
+
+/**
+ * The story day number a date names: "Day 34 - Thursday 19 June" → 34. A date without a day number ("Thursday 19
+ * June") is looked up in the chat headers.
+ * @returns {number|null}
+ */
+export function dayOf(date, chat = []) {
+    const m = String(date ?? '').match(/\bDay\s+(\d+)\b/i);
+    if (m) return Number(m[1]);
+    const want = String(date ?? '').trim().toLowerCase();
+    if (!want) return null;
+    for (const [day, label] of storyDates(chat)) if (label.toLowerCase().includes(want)) return day;
+    return null;
+}
+
+/**
+ * The first message of a story day: the first reply whose 🗓️ header names that day (or the next day the chat has,
+ * when it skips that one), with the player's message just before it. null when the chat never gets there.
+ */
+export function firstMessageOfDay(chat, day) {
+    if (!Number.isInteger(day)) return null;
+    const msgs = Array.isArray(chat) ? chat : [];
+    for (let i = 0; i < msgs.length; i++) {
+        const h = String(msgs[i]?.mes ?? '').match(HEADER_DAY_RE);
+        if (h && Number(h[1]) >= day) return i > 0 && msgs[i - 1]?.is_user ? i - 1 : i;
+    }
+    return null;
+}
+
+/** The story day of a message: its own 🗓️ header, or the newest one before it. */
+export function dayAtMessage(chat, index) {
+    const msgs = Array.isArray(chat) ? chat : [];
+    for (let i = Math.min(index, msgs.length - 1); i >= 0; i--) {
+        const h = String(msgs[i]?.mes ?? '').match(HEADER_DAY_RE);
+        if (h) return Number(h[1]);
+    }
+    return null;
+}
+
+/** The message numbers a log line ends with: "(#412, #415)" → [412, 415]. */
+function logLineMessages(line) {
+    const out = [];
+    for (const g of String(line ?? '').matchAll(/\(([^()]*#\d+[^()]*)\)/g)) for (const n of g[1].matchAll(/#(\d+)/g)) out.push(Number(n[1]));
+    return out;
+}
+
+/**
+ * The log lines that come before message `from`, for a run that reads the story again from there. A line with
+ * message numbers is kept when they all come before `from`; a dated line without them when its day comes before the
+ * day of `from`; an undated one is kept.
+ */
+export function keepLogBefore(lines, from, chat) {
+    // The day `from` starts: the first header at or after it (a player's message before a new day's first reply
+    // belongs to that day), or the newest one before it.
+    let fromDay = null;
+    for (let i = Math.max(0, from); i < (chat?.length || 0) && fromDay === null; i++) {
+        const h = String(chat[i]?.mes ?? '').match(HEADER_DAY_RE);
+        if (h) fromDay = Number(h[1]);
+    }
+    if (fromDay === null) fromDay = dayAtMessage(chat, from);
+    return (lines || []).filter((line) => {
+        const nums = logLineMessages(line);
+        if (nums.length) return Math.max(...nums) < from;
+        const d = String(line).match(/^\s*-\s*Day\s+(\d+)/i);
+        if (d) return fromDay === null || Number(d[1]) < fromDay;
+        return true;
+    });
+}
+
+/**
+ * Where a card's run starts reading the story.
+ * @param {object} o
+ * @param {'continue'|'stamp'|'start'|'message'} o.choice the window's "Read the story from"
+ * @param {number} [o.pick] the message number for 'message'
+ * @param {{date: string, day: number|null, from: number|null}} [o.stamp] the card's CANON POINT stamp, its day and first message
+ * @param {{day: number|null, storyDate: string}|null} [o.saved] the card's last saved update in this chat
+ * @param {boolean} [o.hasLog] whether the card has a log in this chat
+ * @param {number} [o.chatLength]
+ * @returns {{from: number|null, rebuild: boolean, note: string}} from null: where the log left off
+ */
+export function readStart({ choice = 'continue', pick = null, stamp = null, saved = null, hasLog = false, chatLength = 0 } = {}) {
+    const stampOk = stamp && Number.isInteger(stamp.from);
+    if (choice === 'start') return { from: null, rebuild: true, note: 'reads the whole story again' };
+    if (choice === 'message') {
+        if (Number.isInteger(pick) && pick >= 0 && pick < chatLength) return { from: pick, rebuild: false, note: `reads again from message #${pick}` };
+        return { from: null, rebuild: false, note: 'no such message: continues where its log left off' };
+    }
+    if (choice === 'stamp') {
+        if (stampOk) return { from: stamp.from, rebuild: false, note: `reads again from its stamped day, ${stamp.date} (message #${stamp.from})` };
+        return { from: null, rebuild: false, note: stamp?.date ? `its stamp (${stamp.date}) isn't in the chat headers: continues where its log left off` : 'no stamp on the card: continues where its log left off' };
+    }
+    // Where the log left off, unless the card is older than its last saved update (restored, or put back by hand).
+    if (hasLog && stampOk && Number.isInteger(stamp.day) && Number.isInteger(saved?.day) && stamp.day < saved.day) {
+        return { from: stamp.from, rebuild: false, note: `card stamped ${stamp.date}, but last saved at ${saved.storyDate}: reads again from message #${stamp.from}` };
+    }
+    return { from: null, rebuild: false, note: '' };
+}
+
 // ---------------------------------------------------------------- the story
 
 /** The newest story date from a header like `[ 🕰️ 04:35 PM | 🗓️ Day 1 - Saturday 17 May | 📍 ... ]`. */

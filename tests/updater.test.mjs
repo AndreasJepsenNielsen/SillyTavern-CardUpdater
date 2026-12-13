@@ -1704,3 +1704,56 @@ test('0.12.0: history lines nothing else on the card refers to are found, and co
     const [rm] = U.resolveOps(card, idx.map(i => ({ id: 9, type: 'remove', line: i + 1, find: null, text: '', source: 'history' })), U.updatableRanges(card));
     assert.ok(U.opWarnings(rm).untick);
 });
+
+// ---------------------------------------------------------------- 0.12.1
+
+const DAYS_CHAT = [
+    { mes: '[ 🕰️ 9:00 AM | 🗓️ Day 33 - Wednesday 18 June | 📍 Flat ]\nMorning.' }, // 0
+    { is_user: true, mes: 'I sleep.' }, // 1
+    { mes: '[ 🕰️ 8:00 AM | 🗓️ Day 34 - Thursday 19 June | 📍 Flat ]\nShe wakes.' }, // 2
+    { is_user: true, mes: 'I call her.' }, // 3
+    { mes: '[ 🕰️ 9:00 PM | 🗓️ Day 34 - Thursday 19 June | 📍 Bar ]\nShe answers.' }, // 4
+    { is_user: true, mes: 'Next day.' }, // 5
+    { mes: '[ 🕰️ 1:00 PM | 🗓️ Day 36 - Saturday 21 June | 📍 Park ]\nThey walk.' }, // 6
+    { mes: '[ 🕰️ 6:00 PM | 🗓️ Day 39 - Tuesday 24 June | 📍 Flat ]\nShe texts.' }, // 7
+];
+
+test('0.12.1: the CANON POINT stamp, its day and the first message of that day', () => {
+    const card = 'JULES — Lead character\n\nCANON POINT\nPortrayed after the slap, updated with the story up to Day 34 - Thursday 19 June. Nothing after.\n\nIDENTITY\n- x';
+    assert.equal(U.canonStamp(card), 'Day 34 - Thursday 19 June');
+    assert.equal(U.canonStamp('JULES\n\nIDENTITY\n- updated with the story up to Day 2.'), '', 'only the CANON POINT counts');
+    assert.equal(U.dayOf('Day 34 - Thursday 19 June'), 34);
+    assert.equal(U.dayOf('Saturday 21 June', DAYS_CHAT), 36, 'a date without a day number is looked up in the headers');
+    assert.equal(U.dayOf('', DAYS_CHAT), null);
+    assert.equal(U.firstMessageOfDay(DAYS_CHAT, 34), 1, "the player's message before the day's first reply belongs to that day");
+    assert.equal(U.firstMessageOfDay(DAYS_CHAT, 35), 5, 'a day the chat skips: the next day it has');
+    assert.equal(U.firstMessageOfDay(DAYS_CHAT, 40), null);
+    assert.equal(U.dayAtMessage(DAYS_CHAT, 5), 34);
+});
+
+test('0.12.1: reading again keeps the log lines from before the start', () => {
+    const lines = ['- Day 33 - Wednesday 18 June: a (#0)', '- Day 34 - Thursday 19 June: b (#2, #4)', '- Day 33 - Wednesday 18 June: c (summary)', '- Day 34 - Thursday 19 June: d', '- undated: e', '- Day 36 - Saturday 21 June: f (#6) [quote not found]'];
+    assert.deepEqual(U.keepLogBefore(lines, 1, DAYS_CHAT), ['- Day 33 - Wednesday 18 June: a (#0)', '- Day 33 - Wednesday 18 June: c (summary)', '- undated: e']);
+    assert.deepEqual(U.keepLogBefore(lines, 6, DAYS_CHAT), ['- Day 33 - Wednesday 18 June: a (#0)', '- Day 34 - Thursday 19 June: b (#2, #4)', '- Day 33 - Wednesday 18 June: c (summary)', '- Day 34 - Thursday 19 June: d', '- undated: e']);
+});
+
+test('0.12.1: where a run starts', () => {
+    const stamp = { date: 'Day 34 - Thursday 19 June', day: 34, from: 1 };
+    const saved = { day: 39, storyDate: 'Day 39 - Tuesday 24 June' };
+    // A restored card, older than its last saved update: reads again from its stamped day by itself.
+    const auto = U.readStart({ choice: 'continue', stamp, saved, hasLog: true, chatLength: 8 });
+    assert.equal(auto.from, 1);
+    assert.ok(auto.note.includes('card stamped Day 34 - Thursday 19 June, but last saved at Day 39 - Tuesday 24 June'), auto.note);
+    // The usual case: stamp and save point agree, so it continues where the log left off.
+    assert.deepEqual(U.readStart({ choice: 'continue', stamp: { ...stamp, day: 39, from: 7 }, saved, hasLog: true, chatLength: 8 }), { from: null, rebuild: false, note: '' });
+    assert.equal(U.readStart({ choice: 'continue', stamp, saved, hasLog: false, chatLength: 8 }).from, null, 'no log: a first run, as before');
+    assert.equal(U.readStart({ choice: 'continue', stamp, saved: null, hasLog: true, chatLength: 8 }).from, null, 'no save point: nothing to compare');
+    assert.equal(U.readStart({ choice: 'stamp', stamp, hasLog: false, chatLength: 8 }).from, 1);
+    assert.match(U.readStart({ choice: 'stamp', stamp: { date: 'Day 90 - x', day: 90, from: null }, chatLength: 8 }).note, /isn't in the chat headers/);
+    assert.match(U.readStart({ choice: 'stamp', stamp: { date: '', day: null, from: null }, chatLength: 8 }).note, /no stamp/);
+    assert.deepEqual(U.readStart({ choice: 'start', chatLength: 8 }), { from: null, rebuild: true, note: 'reads the whole story again' });
+    assert.equal(U.readStart({ choice: 'message', pick: 5, chatLength: 8 }).from, 5);
+    assert.equal(U.readStart({ choice: 'message', pick: 0, chatLength: 8 }).from, 0);
+    assert.equal(U.readStart({ choice: 'message', pick: 8, chatLength: 8 }).from, null);
+    assert.equal(U.readStart({ choice: 'message', pick: null, chatLength: 8 }).from, null);
+});

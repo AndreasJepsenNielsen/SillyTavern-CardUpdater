@@ -91,12 +91,28 @@ Each card is done in two steps, so no single request is huge:
 
 The log is kept in the chat. Next time only the story after the last read is used, and only log lines that aren't
 in the card yet go to the update. If reading fails partway, nothing is added to the log, so the next run starts
-from the same place. **Rebuild the ticked cards' logs from the start of the story** starts a card over.
-**Read the story again since the ticked cards were last saved** reads the story again from the message where each
-card was last saved; the log lines the card doesn't hold yet are read again (use it to redo an update you didn't
-save).
-**Update from the ticked cards' whole log again** is for a card you restored or edited by hand: the update uses
-every logged line, also the ones already marked as done, without reading the story again.
+from the same place.
+
+**Read the story from** sets where the ticked cards' runs start:
+- **Where each card's log left off** (the default). A card whose CANON POINT stamp is older than its last saved
+  update in this chat (you restored an older version, or put one back by hand) reads again from the first message
+  of its stamped day by itself, and the plan line says so: "card stamped Day 34 - Thursday 19 June, but last saved
+  at Day 39 - …: reads again from message #640".
+- **Each card's stamped day**: from the first message of the day in its CANON POINT stamp ("updated with the story
+  up to …"). A card without a stamp the chat headers know continues where its log left off.
+- **The start of the story**: the log is built again from the start.
+- **Message #…**: from the message number you give.
+
+Reading again keeps the log lines from before that point; only what is read now goes to the update. The choice
+goes back to the default after each run. A card's save point (the first message its log hadn't covered, and the
+date stamped on the card) is kept in the chat when an update or a new card is saved; Restore and "Mark log lines
+as done" don't move it.
+
+**Reset saved progress** (asks first) deletes the ticked cards' logs and save points; Versions and the original
+cards are kept. The next run then reads the whole story, unless you pick another start.
+
+**Update from the ticked cards' whole log again** uses every logged line, also the ones already marked as done,
+without reading the story again.
 
 Where the chat has been summarised, the first run uses the Summaryception summary; later runs read the messages
 themselves (also the hidden ones) or the summary pieces that cover them.
@@ -394,7 +410,8 @@ Every change to an original line still arrives flagged and unticked.
 ## Versions
 
 Every save keeps the card's previous text in the chat file (the last five per card). **Versions…** lists them;
-**Restore** puts one back and keeps the version it replaced too. If a card was changed after it was drafted,
+**Restore** puts one back and keeps the version it replaced too (listed as "Before the restore on …"). The next
+update of a restored card reads the story again from its stamped day. If a card was changed after it was drafted,
 saving is refused so nothing is overwritten; draft it again.
 
 ## Development

@@ -14,13 +14,13 @@ import {
     canonOp, uncardedPeople, spokenLines, cardOutline, newCardSystemPrompt, newCardUserPrompt, newCardCheckSystemPrompt,
     newCardCheckUserPrompt, parseCardCheck, newCardFixUserPrompt, parseNewCard, newCardWarnings,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
-    coherenceUserPrompt, applyCoherence,
+    coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
 } from './updater.js';
 import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.12.0'; // keep in step with manifest.json
+const VERSION = '0.12.1'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -151,7 +151,7 @@ async function loadCards(worlds) {
             const names = cardNames(e);
             const title = String(e.comment || (names[0] ? titleCase(names[0]) : `Entry ${uid}`));
             const tier = cardTier(getOriginal(`${world}|${uid}`) ?? e.content, settings().cardLimit);
-            cards.push({ world, uid: String(uid), title, names, disabled: !!e.disable, tokens: approxTokens(e.content.length), tier });
+            cards.push({ world, uid: String(uid), title, names, disabled: !!e.disable, tokens: approxTokens(e.content.length), tier, stamp: canonStamp(e.content) });
         }
     }
     return cards;
@@ -172,7 +172,36 @@ function chatStore() {
     if (!md[MODULE].logs) md[MODULE].logs = {};
     if (!md[MODULE].originals) md[MODULE].originals = {};
     if (!md[MODULE].saved) md[MODULE].saved = {};
+    if (!md[MODULE].savePoints) md[MODULE].savePoints = {};
     return md[MODULE];
+}
+
+/**
+ * Where a card's last saved update left the story: the first message its log didn't cover, and the date stamped on
+ * the card. Chats from before 0.12.1 have none, so the newest Versions entry with a story date stands in (entries
+ * made by Restore have none).
+ * @returns {{message: number, storyDate: string} | null}
+ */
+function savePoint(key) {
+    const st = chatStore();
+    if (st.savePoints[key]) return st.savePoints[key];
+    const v = (st.versions[key] || []).find(x => x.storyDate && !x.restored);
+    return v ? { message: v.message, storyDate: v.storyDate } : null;
+}
+
+/** Records the save point after an update or a new card is saved. */
+function markSaved(key, content, storyDate) {
+    const log = getLog(key);
+    const date = canonStamp(content) || storyDate;
+    if (!date) return;
+    chatStore().savePoints[key] = { message: Number.isInteger(log?.coveredTo) ? log.coveredTo + 1 : (ctx().chat?.length ?? 0), storyDate: date };
+}
+
+/** A card's CANON POINT stamp, its story day and the first message of that day in this chat. */
+function stampInfo(date) {
+    const chat = ctx().chat || [];
+    const day = dayOf(date, chat);
+    return { date, day, from: firstMessageOfDay(chat, day) };
 }
 
 /**
@@ -214,13 +243,13 @@ function getLog(key) {
     return l && Array.isArray(l.lines) ? l : null;
 }
 
-async function keepVersion(card, content, storyDate) {
+async function keepVersion(card, content, storyDate, { restored = false } = {}) {
     const store = versionStore();
     const key = `${card.world}|${card.uid}`;
     const st = chatStore();
     if (typeof st.originals[key] !== 'string') st.originals[key] = getOriginal(key) ?? content;
     const list = store[key] || [];
-    list.unshift({ title: card.title, world: card.world, uid: card.uid, at: new Date().toISOString(), message: ctx().chat?.length ?? 0, storyDate: storyDate || '', content });
+    list.unshift({ title: card.title, world: card.world, uid: card.uid, at: new Date().toISOString(), message: ctx().chat?.length ?? 0, storyDate: storyDate || '', content, ...(restored ? { restored: true } : {}) });
     store[key] = list.slice(0, MAX_VERSIONS);
     await ctx().saveMetadata();
 }
@@ -247,17 +276,28 @@ function approxTokens(chars) {
     return Math.round(chars / 3.8);
 }
 
-/** What a card's run will read: the story pieces involving them since their log ends, in chunks. */
-function planCard(card, rebuild) {
+/**
+ * What a card's run will read: the story pieces involving them from where it starts, in chunks.
+ * @param {{choice?: string, pick?: number|null, stamp?: string}} read the window's "Read the story from", and the
+ *   card's CANON POINT stamp (read fresh at run time)
+ */
+function planCard(card, read = {}) {
     const c = ctx();
     const s = settings();
     const key = `${card.world}|${card.uid}`;
-    let log = rebuild === true ? null : getLog(key);
-    // 'since-save': the story is read again from the message where the card was last saved; the log lines the card
-    // doesn't hold yet are read again, so they get message numbers and checked quotes.
-    if (rebuild === 'since-save' && log) {
-        const saved = versionStore()[key]?.[0]?.message;
-        log = Number.isInteger(saved) ? { ...log, lines: log.lines.slice(0, log.applied || 0), coveredTo: saved - 1 } : null;
+    let log = getLog(key);
+    const saved = savePoint(key);
+    const stamp = stampInfo(read.stamp ?? card.stamp ?? '');
+    const start = readStart({
+        choice: read.choice || 'continue', pick: read.pick ?? null, stamp,
+        saved: saved ? { day: dayOf(saved.storyDate, c.chat), storyDate: saved.storyDate } : null,
+        hasLog: !!log, chatLength: c.chat?.length || 0,
+    });
+    if (start.rebuild) log = null;
+    else if (start.from !== null) {
+        // Read again from there: the log keeps what came before, and only what is read now goes to the update.
+        const kept = log ? keepLogBefore(log.lines, start.from, c.chat) : [];
+        log = { coveredTo: start.from - 1, lines: kept, applied: kept.length };
     }
     const since = log && Number.isInteger(log.coveredTo) ? log.coveredTo : null;
     const { items, end } = storyItems(c.chat, c.chatMetadata?.summaryception, { userName: c.name1, since, firstRunMessages: Number(s.firstRunMessages) || 0 });
@@ -265,11 +305,14 @@ function planCard(card, rebuild) {
     const chunks = chunkItems(kept, CHUNK_CHARS);
     const pending = log ? log.lines.length - (log.applied || 0) : 0;
     const notebook = notebookLines(c.chat, card.names).length;
-    return { key, log, since, end, chunks, pending, notebook, readChars: chunks.reduce((a, ch) => a + ch.text.length, 0) };
+    // The rewrite of how they are with the player character reads the scenes from the same place.
+    const scenesFrom = start.from ?? (start.rebuild ? 0 : (saved?.message ?? 0));
+    return { key, log, since, end, chunks, pending, notebook, start, scenesFrom, readChars: chunks.reduce((a, ch) => a + ch.text.length, 0) };
 }
 
 function planText(card, plan, relog = false) {
     const parts = [];
+    if (plan.start?.note) parts.push(plan.start.note);
     if (plan.chunks.length) {
         const from = plan.since === null ? 'the whole story' : `the story after message #${plan.since}`;
         parts.push(`reads ${from}: ${plan.chunks.length} part${plan.chunks.length === 1 ? '' : 's'}, about ${approxTokens(plan.readChars).toLocaleString()} tokens`);
@@ -354,12 +397,19 @@ async function openUpdater() {
         </details>
         <div class="cu-label">Sections to update</div>
         <div class="cu-chips">${sectionChips(s)}</div>
-        <label class="checkbox_label cu-rebuild"><input type="checkbox" class="cu-rebuild-box"><span>Rebuild the ticked cards' logs from the start of the story</span></label>
-        <label class="checkbox_label cu-reread" title="The story is read again from where each ticked card was last saved. The log lines the card doesn't hold yet are read again, with message numbers and checked quotes."><input type="checkbox" class="cu-reread-box"><span>Read the story again since the ticked cards were last saved</span></label>
+        <div class="cu-row cu-readfrom"><label title="Where the ticked cards' runs start reading. A card whose stamp is older than its last saved update (restored, or put back by hand) reads again from its stamped day by itself; the plan below says so.">Read the story from</label>
+            <select class="text_pole cu-readfrom-sel">
+                <option value="continue">Where each card's log left off</option>
+                <option value="stamp">Each card's stamped day (CANON POINT)</option>
+                <option value="start">The start of the story</option>
+                <option value="message">Message #…</option>
+            </select>
+            <input class="text_pole cu-readfrom-msg" type="number" min="0" step="1" placeholder="message #" style="display:none; max-width: 8em"></div>
         <label class="checkbox_label cu-relog" title="For a card you restored or edited by hand: the update uses every line of its log, also the ones already marked as done. The story isn't read again."><input type="checkbox" class="cu-relog-box"><span>Update from the ticked cards' whole log again (the story isn't read again)</span></label>
         <label class="checkbox_label cu-original" title="Tighten may also condense lines from the card as it was before its first update: repeats, and old backstory down to one line per period. Those changes come flagged and unticked."><input type="checkbox" class="cu-original-box"><span>Tighten: also condense the original card (repeats and old backstory)</span></label>
         <div class="cu-plan cu-muted"></div>
-        <div class="cu-row cu-buttons"><div class="menu_button cu-draft">Draft updates</div><div class="menu_button cu-tighten" title="Cut repeats and shorten lines that updates added. Lines from the original card are left alone.">Tighten ticked cards</div><div class="menu_button cu-stop" style="display:none">Stop after this card</div></div>
+        <div class="cu-row cu-buttons"><div class="menu_button cu-draft">Draft updates</div><div class="menu_button cu-tighten" title="Cut repeats and shorten lines that updates added. Lines from the original card are left alone.">Tighten ticked cards</div><div class="menu_button cu-reset" title="Forget where the ticked cards' logs and saves are, so they can be read again from any point. Versions and the original card are kept.">Reset saved progress</div><div class="menu_button cu-stop" style="display:none">Stop after this card</div></div>
+        <div class="cu-reset-confirm" style="display:none"></div>
         <div class="cu-status cu-muted"></div>
         <div class="cu-results"></div>
     </div>`);
@@ -370,7 +420,12 @@ async function openUpdater() {
 
     let cards = [];
     const chosenCards = () => root.find('[data-card]:checked').toArray().map(el => cards[Number(el.dataset.card)]).filter(Boolean);
-    const rebuild = () => (root.find('.cu-rebuild-box').prop('checked') ? true : root.find('.cu-reread-box').prop('checked') ? 'since-save' : false);
+    const readFrom = () => {
+        const choice = String(root.find('.cu-readfrom-sel').val() || 'continue');
+        const raw = root.find('.cu-readfrom-msg').val();
+        const pick = raw === '' || raw === undefined ? null : parseInt(raw, 10);
+        return { choice, pick: Number.isInteger(pick) ? pick : null };
+    };
     const relog = () => root.find('.cu-relog-box').prop('checked');
     const renderPlan = () => {
         const chosen = chosenCards();
@@ -378,7 +433,7 @@ async function openUpdater() {
             root.find('.cu-plan').html('');
             return;
         }
-        root.find('.cu-plan').html(chosen.map(card => `<div>${esc(planText(card, planCard(card, rebuild()), relog()))}</div>`).join(''));
+        root.find('.cu-plan').html(chosen.map(card => `<div>${esc(planText(card, planCard(card, readFrom()), relog()))}</div>`).join(''));
     };
     const renderCards = async () => {
         const v = String(worldSel.val());
@@ -448,7 +503,39 @@ async function openUpdater() {
         root.find('[data-card]').prop('checked', false);
         renderPlan();
     });
-    root.find('.cu-rebuild-box, .cu-reread-box, .cu-relog-box').on('change', renderPlan);
+    root.find('.cu-relog-box').on('change', renderPlan);
+    root.find('.cu-readfrom-sel').on('change', function () {
+        root.find('.cu-readfrom-msg').toggle(this.value === 'message');
+        renderPlan();
+    });
+    root.find('.cu-readfrom-msg').on('input', renderPlan);
+    // Reset saved progress: asks first, in the window, naming the cards.
+    root.find('.cu-reset').on('click', () => {
+        if (running) return;
+        const chosen = chosenCards();
+        if (!chosen.length) return toastr.info('Tick at least one card.', 'Card Updater');
+        const box = root.find('.cu-reset-confirm');
+        box.html(`<div class="cu-warn">Reset saved progress for ${esc(chosen.map(x => x.title).join(', '))}? Their logs and save points are deleted; Versions and the original cards are kept. The next run reads the whole story, or pick another start under "Read the story from".</div><div class="cu-row cu-buttons"><div class="menu_button cu-reset-yes">Yes, reset</div><div class="menu_button cu-reset-no">Cancel</div></div>`).show();
+        box.find('.cu-reset-no').on('click', () => box.hide().empty());
+        box.find('.cu-reset-yes').on('click', async () => {
+            const st = chatStore();
+            for (const card of chosen) {
+                const key = `${card.world}|${card.uid}`;
+                delete st.logs[key];
+                delete st.savePoints[key];
+            }
+            await ctx().saveMetadata();
+            box.hide().empty();
+            toastr.success(`Saved progress reset for ${chosen.length} card${chosen.length === 1 ? '' : 's'}.`, 'Card Updater');
+            await renderCards();
+            const keys = new Set(chosen.map(x => `${x.world}|${x.uid}`));
+            root.find('[data-card]').each(function () {
+                const card = cards[Number(this.dataset.card)];
+                this.checked = !!card && keys.has(`${card.world}|${card.uid}`);
+            });
+            renderPlan();
+        });
+    });
     root.find('[data-section]').on('change', function () {
         s.sections[this.dataset.section] = this.checked;
         save();
@@ -492,19 +579,21 @@ async function openUpdater() {
         stopAfter = false;
         root.find('.cu-draft, .cu-tighten, .cu-newdraft').addClass('disabled');
         root.find('.cu-stop').show();
-        const doRebuild = rebuild();
+        const doRead = readFrom();
         const doRelog = relog();
         for (let i = 0; i < chosen.length; i++) {
             if (stopAfter || abort.signal.aborted) break;
             const block = $('<div class="cu-result"></div>').appendTo(root.find('.cu-results'));
             const counter = `${i + 1}/${chosen.length}`;
             if (tighten) await runTighten(chosen[i], kinds, s, block, root.find('.cu-status'), abort.signal, counter, root.find('.cu-original-box').prop('checked'));
-            else await runCard(chosen[i], kinds, doRebuild, s, block, root.find('.cu-status'), abort.signal, counter, doRelog);
+            else await runCard(chosen[i], kinds, doRead, s, block, root.find('.cu-status'), abort.signal, counter, doRelog);
         }
         running = false;
         root.find('.cu-draft, .cu-tighten, .cu-newdraft').removeClass('disabled');
         root.find('.cu-stop').hide();
-        root.find('.cu-rebuild-box, .cu-reread-box, .cu-relog-box').prop('checked', false);
+        root.find('.cu-relog-box').prop('checked', false);
+        root.find('.cu-readfrom-sel').val('continue');
+        root.find('.cu-readfrom-msg').val('').hide();
         renderPlan();
         root.find('.cu-status').text(stopAfter ? 'Stopped.' : 'Done. Review each card below and save what you want to keep.');
     };
@@ -520,7 +609,7 @@ function cardHead(card, extra = '') {
     return `<div class="cu-card-title">${esc(card.title)} <span class="cu-muted">${esc(card.world)}${extra ? ` · ${esc(extra)}` : ''}</span></div>`;
 }
 
-async function runCard(card, kinds, rebuild, s, block, status, signal, counter, relog = false) {
+async function runCard(card, kinds, read, s, block, status, signal, counter, relog = false) {
     const c = ctx();
     const started = Date.now();
     const elapsed = () => `${Math.round((Date.now() - started) / 1000)} s`;
@@ -537,7 +626,7 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
     const edited = await syncBaseline(`${card.world}|${card.uid}`, content);
 
     // Step 1: read the new part of the story into the character's log.
-    const plan = planCard(card, rebuild);
+    const plan = planCard(card, { ...read, stamp: canonStamp(content) });
     const log = plan.log ? structuredClone(plan.log) : { coveredTo: null, lines: [], applied: 0 };
     if (plan.chunks.length) {
         let done = 0;
@@ -562,7 +651,7 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
             return;
         }
         clearInterval(tick);
-        if (rebuild === true) {
+        if (plan.start.rebuild) {
             log.lines = [];
             log.applied = 0;
         }
@@ -665,8 +754,7 @@ async function runCard(card, kinds, rebuild, s, block, status, signal, counter, 
     let yielded = [];
     if (portraitOn) {
         status.text(`${card.title} (${counter}): rewriting how ${card.title} is with ${c.name1 || 'the player'}…`);
-        const lastSaved = versionStore()[plan.key]?.[0]?.message;
-        const scenes = sceneText(c.chat, card.names, { from: Number.isInteger(lastSaved) ? lastSaved : 0, userName: c.name1, maxChars: SCENE_CHARS });
+        const scenes = sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS });
         try {
             const portraitReply = await sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
                 card: job.numbered, title: card.title, entry: targets.entry, targets, scenes: scenes.text, cut: scenes.cut, log: job.log,
@@ -1207,6 +1295,7 @@ async function saveOps(card, content, items, storyDate, block, logInfo) {
         chatStore().saved[`${card.world}|${card.uid}`] = String(stringHash(updated));
         const log = logInfo ? getLog(logInfo.key) : null;
         if (log) log.applied = Math.max(log.applied || 0, logInfo.appliedTo);
+        markSaved(`${card.world}|${card.uid}`, updated, storyDate);
         await ctx().saveMetadata();
         const n = chosen.filter(op => op.kind !== 'canon').length;
         block.find('.cu-save').replaceWith(`<div class="cu-ok">Saved ${n} change${n === 1 ? '' : 's'}. The previous version is kept under Versions.</div>`);
@@ -1418,6 +1507,7 @@ function renderNewCard(person, job, draft, block, took) {
             st.logs[key] = { coveredTo: draft.end, lines: draft.log, applied: draft.log.length };
             st.originals[key] = content;
             st.saved[key] = String(stringHash(content));
+            markSaved(key, content, storyDateFrom(c.chat));
             await c.saveMetadata();
             block.find('.cu-newsave').replaceWith(`<div class="cu-ok">Saved to ${esc(world)} as "${esc(comment)}". Later updates continue from its log.</div>`);
             block.find('textarea, input, select').prop('disabled', true);
@@ -1701,7 +1791,7 @@ async function openVersions() {
             html += `<div class="cu-group">${esc(list[0].title)} <span class="cu-muted">${esc(list[0].world)}</span></div>`;
             list.forEach((v, i) => {
                 const when = new Date(v.at).toLocaleString();
-                html += `<div class="cu-version"><span>Before the update on ${esc(when)}${v.storyDate ? ` (story: ${esc(v.storyDate)})` : ''}</span>
+                html += `<div class="cu-version"><span>Before the ${v.restored ? 'restore' : 'update'} on ${esc(when)}${v.storyDate ? ` (story: ${esc(v.storyDate)})` : ''}</span>
                     <div class="menu_button cu-restore" data-key="${esc(key)}" data-i="${i}">Restore</div>
                     <details><summary>Show</summary><pre class="cu-pre">${esc(v.content)}</pre></details></div>`;
             });
@@ -1713,7 +1803,7 @@ async function openVersions() {
             try {
                 const current = await readEntry(v.world, v.uid);
                 if (current === null) throw new Error('The entry is no longer in the lorebook.');
-                await keepVersion({ world: v.world, uid: v.uid, title: v.title }, current, '');
+                await keepVersion({ world: v.world, uid: v.uid, title: v.title }, current, '', { restored: true });
                 await writeEntry(v.world, v.uid, v.content);
                 chatStore().saved[this.dataset.key] = String(stringHash(v.content));
                 await ctx().saveMetadata();
