@@ -620,6 +620,7 @@ The roleplay model reads the whole card on every turn, so every line costs on ev
 - Only events where this character acted, or that changed what they do, want or know from now on. Leave out what happened to the people around them (someone's car, someone else's news) unless it changed something for this character. A scene that changed nothing for them gets no line.
 - Shared history in a RELATIONSHIPS entry holds the beats later scenes call back to and the ones that changed where the two stand (about five), each its own short dated line. When you add one, remove older lines that nothing later refers to (no later line, scene or field), and say so in the reason; what the character learned from a removed line stays under Knows. One day gets at most two new lines. Each keeps the moment, the words said and what changed between them, in one or two sentences of about 40 words at most, and cuts the rest, even when older lines are longer.
 - A Shared history line records what happened and what was said. How the character took it is left out, or said as that moment's act ("answered flat and set a condition"), never as a manner phrase that reads like a trait ("without performing hurt", "refused to", "never shows", "as always").
+- A history line that records what someone said quotes their key words exactly, from the log. Never reword their reason, and never add to it.
 - When a new fact replaces an old one, change the old line instead of adding a new one.
 - The exception: the Now, Wants, Hides and Speech lines of the entry for the player character describe how things stand with them in a few plain sentences. Shorten those, but never down to a label.`;
 
@@ -785,11 +786,13 @@ ${CHANGE_FORMAT.replace(/<change type/g, '<change op="3" type')}
 - <keep op="3"><reason>why the checker is wrong, quoting the log</reason></keep> when the checker is wrong and the change is right as it is.
 For the notebook lines the checker found missing: put them on the card in the places the NOTEBOOK rule above gives them. All the items that go in the same block are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that block, with missing set to all their numbers (<change missing="1,3,4" type="add" after="80">). When the entry for ${u} has no Knows section yet, that change starts with the heading line "- Knows:".
 For each stance under STANCES THE CARD DOESN'T HOLD YET: add it to the Knows list of the entry for ${u}, his words in quotes, with its date. All of them are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that Knows list, with stance set to all their numbers (<change stance="1,2" type="add" after="80">). A stance is never left out.
+For each line under LINES ALREADY ON THE CARD THAT BREAK A RULE: a change without op that fixes what is named, with lint set to the line's number (<change lint="19" type="edit" line="19">), keeping every other word of the line. For a line that says the same thing as another line of its section, keep the event in the first line and say the rest of this one without it, in the past tense where it has ended ("Her terms with him were: …").
+For each line under LINES WRITTEN BEFORE THE CHANGE: rewrite it to how things are now (<change before="19" type="edit" line="19">), or remove it (<change before="19" type="remove" line="19">). Keep it only when a log line from that day or later shows it still holds, by quoting that log line: <holds line="19">the log line, as it reads</holds>.
 For each stale line the checker listed: a change without op that makes the line true again, with stale set to the line's number (<change stale="19" type="edit" line="19">), keeping every part of the line that still holds. Changes outside SECTIONS YOU MAY UPDATE are reviewed by hand. If the checker was wrong about the line, return nothing for it.
 Fix only what the checker found. The changes it didn't flag are kept as they are, so don't repeat them and don't add what they already add.`;
 }
 
-export function fixUserPrompt({ card, title, sections, log, trackers, storyDate, ops, problems, stale, tokens = 0, limit = 0, days = '', missing = [], notebook = [], stances = [] }) {
+export function fixUserPrompt({ card, title, sections, log, trackers, storyDate, ops, problems, stale, tokens = 0, limit = 0, days = '', missing = [], notebook = [], stances = [], lint = [], before = [], changeDay = '' }) {
     const parts = [];
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
     if (tokens) parts.push(sizeNote(tokens, limit));
@@ -806,7 +809,9 @@ export function fixUserPrompt({ card, title, sections, log, trackers, storyDate,
     if (stale.length) parts.push(`STALE LINES THE CHECKER FOUND (the log shows they are no longer true):\n${stale.map(x => `line ${x.line} (${x.label}): ${x.text}`).join('\n')}`);
     if (missing.length) parts.push(`NOTEBOOK LINES THE CARD DOESN'T HOLD YET (the game deletes them after this update):\n${missing.map((m, k) => `${k + 1}. ${m}`).join('\n')}`);
     if (stances.length) parts.push(`STANCES THE CARD DOESN'T HOLD YET (where he stands, or a term he set, in his words):\n${stances.map((m, k) => `${k + 1}. ${m}`).join('\n')}`);
-    parts.push(`Fix the flagged changes, the stale lines, the missing notebook lines${stances.length ? ' and the missing stances' : ''}. Return only <change>, <drop> and <keep> blocks.`);
+    if (lint.length) parts.push(`LINES ALREADY ON THE CARD THAT BREAK A RULE:\n${lint.map(x => `line ${x.line} (${x.label}): ${x.text}\n  -> ${x.problem}`).join('\n')}`);
+    if (before.length) parts.push(`LINES WRITTEN BEFORE THE CHANGE${changeDay ? ` ON ${changeDay}` : ''} (something they may rest on ended or changed; rewrite, remove, or keep with a log line from ${changeDay || 'that day'} or later):\n${before.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()}`).join('\n')}`);
+    parts.push(`Fix the flagged changes, the stale lines, the missing notebook lines${stances.length ? ', the missing stances' : ''}${lint.length ? ', the lines that break a rule' : ''}${before.length ? ', the lines written before the change' : ''}. Return only <change>, <drop>, <keep>${before.length ? ' and <holds>' : ''} blocks.`);
     return parts.join('\n\n');
 }
 
@@ -1264,14 +1269,45 @@ export function linesToTest(content, { now = [], ops = [], skip = null } = {}) {
     lines.forEach((l, i) => {
         if (!l.trim() || headingInfo(l) || (skip && skip.has(i))) return;
         const kind = kindAt[i];
-        if (!kind || kind === 'canon' || kind === 'preamble') return;
+        if (!kind || kind === 'canon' || kind === 'preamble' || kind === 'history') return; // history records what happened
         if (of[i] >= 0) return; // a Knows or Shared history list, or its heading
+        if (dateKey(l, null) || /^\s*[-*•]\s*Shared history\b/i.test(l)) return; // a dated history line, wherever it sits
         if (kind === 'speech' && SAMPLE_LINE_RE.test(l)) return;
         const named = terms.some(re => re.test(l) || re.test(String(labels[i]).split(' / ')[1] || ''));
         const field = kind === 'relationships' && ['now', 'wants', 'hides'].includes(fieldLabel(l));
         if (named || TEST_KINDS.has(kind) || field) out.push({ index: i, label: labels[i], text: l, named });
     });
     return out;
+}
+
+/**
+ * The story day something ended or changed: the newest day named in the lines of WHAT IS TRUE NOW or the changes
+ * that say so, or else the newest day in the log.
+ * @returns {number|null}
+ */
+export function changeDayOf({ now = [], ops = [], log = [] } = {}) {
+    const changed = [...(now || []), ...(ops || []).filter(o => !o.invalid && o.type !== 'remove').flatMap(o => o.result || [])].filter(t => CHANGE_WORD_RE.test(t));
+    let day = null;
+    for (const t of changed) for (const m of String(t).matchAll(/\bDay\s+(\d+)\b/g)) day = Math.max(day ?? 0, Number(m[1]));
+    if (day !== null) return day;
+    for (const l of log || []) {
+        const m = String(l).match(/\bDay\s+(\d+)\b/);
+        if (m) day = Math.max(day ?? 0, Number(m[1]));
+    }
+    return day;
+}
+
+/** Whether a <holds> quote is a log line dated on or after `day` (a line can be kept only by what happened since). */
+export function holdsVerified(quote, log, day) {
+    const q = String(quote ?? '').trim();
+    if (!q) return false;
+    return (log || []).some((l) => {
+        const body = sourceBody(l);
+        if (!(findLoose(l, q.slice(0, 160)) || (body && findLoose(q, body.slice(0, 160))) || quoteInText(q, l))) return false;
+        if (day === null || day === undefined) return true;
+        const m = String(l).match(/\bDay\s+(\d+)\b/);
+        return !!m && Number(m[1]) >= day;
+    });
 }
 
 /** The sweep's answers for lines that still hold: line number (1-based) -> the words it quoted. */
@@ -1697,6 +1733,23 @@ export function dateKey(line, dates) {
     return { day, cal, rank: timeRank(m[6] || '') };
 }
 
+/** The one story day a list item's source tag names ("(him, Day 14 - Friday 30 May)"), or null for none or a range. */
+export function tagDay(line) {
+    const m = String(line ?? '').trim().match(/\(([^()]{2,140})\)\s*[.;]?$/);
+    if (!m) return null;
+    const days = [...m[1].matchAll(/\bDays?\s+(\d+)(?:\s*[-–]\s*(\d+)|\s+and\s+(\d+))?/g)];
+    if (days.length !== 1 || days[0][2] || days[0][3] || /^Days\b/.test(days[0][0])) return null;
+    return Number(days[0][1]);
+}
+
+/** Where a list item sits in the story: its lead date, or else (a Knows item) the one day its source tag names. */
+export function itemKey(line, dates) {
+    const k = dateKey(line, dates);
+    if (k) return k;
+    const d = tagDay(line);
+    return d === null ? null : { day: d, cal: null, rank: null };
+}
+
 /** Compares two dated lines: by day number, else by calendar date, then by time of day. 0 when it can't tell. */
 function compareKeys(a, b) {
     let d = null;
@@ -1712,10 +1765,10 @@ function compareKeys(a, b) {
  * follow. Returns i when it can't tell or i is already right.
  */
 export function datedPlace(lines, i, newLine, dates) {
-    const key = dateKey(newLine, dates);
+    const key = itemKey(newLine, dates);
     if (!key || (key.day === null && key.cal === null)) return i;
     const indent = l => l.match(/^\s*/)[0].length;
-    const dated = k => k >= 0 && k < lines.length && lines[k].trim() && dateKey(lines[k], dates) !== null;
+    const dated = k => k >= 0 && k < lines.length && lines[k].trim() && itemKey(lines[k], dates) !== null;
     let b0;
     if (dated(i)) b0 = i;
     else if (dated(i + 1) && indent(lines[i + 1]) >= indent(lines[i])) b0 = i + 1;
@@ -1725,10 +1778,10 @@ export function datedPlace(lines, i, newLine, dates) {
     let b1 = b0;
     while (dated(b1 + 1) && indent(lines[b1 + 1]) === ind) b1++;
     let target = b0 - 1;
-    for (let k = b0; k <= b1; k++) if (compareKeys(dateKey(lines[k], dates), key) <= 0) target = k;
+    for (let k = b0; k <= b1; k++) if (compareKeys(itemKey(lines[k], dates), key) <= 0) target = k;
     if (target === i) return i;
     // Only move when the anchor is plainly in the wrong place.
-    if (dated(i) && compareKeys(dateKey(lines[i], dates), key) <= 0 && (i === b1 || compareKeys(dateKey(lines[i + 1], dates), key) >= 0)) return i;
+    if (dated(i) && compareKeys(itemKey(lines[i], dates), key) <= 0 && (i === b1 || compareKeys(itemKey(lines[i + 1], dates), key) >= 0)) return i;
     return target;
 }
 
@@ -1792,7 +1845,7 @@ export function parseOps(reply) {
         if (type === 'edit' && find === null && !textNew.trim()) type = 'remove';
         if (type === 'edit' && find !== null && !find) continue;
         if (type === 'add' && !textNew.trim()) continue;
-        ops.push({ type, line, find: type === 'edit' ? find : null, text: type === 'remove' ? '' : textNew, reason: (inner(body, 'reason') || '').trim(), sourceText: (inner(body, 'source') || '').trim(), ref: num(a.op), stale: num(a.stale), missing: numList(a.missing), stance: numList(a.stance) });
+        ops.push({ type, line, find: type === 'edit' ? find : null, text: type === 'remove' ? '' : textNew, reason: (inner(body, 'reason') || '').trim(), sourceText: (inner(body, 'source') || '').trim(), ref: num(a.op), stale: num(a.stale), missing: numList(a.missing), stance: numList(a.stance), lint: num(a.lint), before: num(a.before) });
     }
     const tagged = (tag) => [...text.matchAll(new RegExp(`<${tag}\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`, 'gi'))]
         .map(m => ({ ref: num(attrs(m[1]).op), reason: ((m[2] && inner(m[2], 'reason')) ?? m[2] ?? '').trim() }))
@@ -2178,7 +2231,7 @@ export function groupListItems(content, ops, dates = null) {
  * final read), so the order they come in is not the story's. Undated ones keep their places.
  */
 export function orderAdds(list) {
-    const keyOf = op => dateKey((op.result || []).find(l => l.trim()) || '', null);
+    const keyOf = op => itemKey((op.result || []).find(l => l.trim()) || '', null);
     const slots = [];
     list.forEach((op, k) => {
         const key = keyOf(op);
@@ -2205,7 +2258,7 @@ export function outOfOrder(after, dates = null) {
     const flush = () => {
         let latest = null;
         for (const n of run) {
-            const key = dateKey(lines[n], dates);
+            const key = itemKey(lines[n], dates);
             if (!key || (key.day === null && key.cal === null)) continue;
             const o = after.origin?.[n];
             if (latest && compareKeys(key, latest.key) < 0 && o && 'op' in o && o.op != null && !out.has(o.op)) {
@@ -2217,7 +2270,7 @@ export function outOfOrder(after, dates = null) {
         run = [];
     };
     lines.forEach((l, n) => {
-        const dated = l.trim() && dateKey(l, dates) !== null;
+        const dated = l.trim() && itemKey(l, dates) !== null;
         if (dated && run.length && indent(lines[run[run.length - 1]]) !== indent(l)) flush();
         if (dated) run.push(n);
         else flush();
@@ -2307,7 +2360,7 @@ export function opsCheckSystemPrompt(userName, { stale = true } = {}) {
 Compare each change with the log and with the rest of the card:
 - LOST: an edit or removal drops a fact from the old line while the log doesn't show that fact stopped being true, and the card doesn't state it anywhere else. A want, like or piece of knowledge replaced by a newer one is lost unless the log shows the old one ended.
 - UNSUPPORTED: the new text states something neither the log, the NOTEBOOK lines, the tracker rows nor the card says: a cause, reason, motive, feeling or detail that was added (why someone came, what they had just done, that something was unannounced or early). Also any detail of how ${u} looks or what they wear or carry. Also: a habit, pattern or standing arrangement ("keeps Tuesdays", "every visit he …") that the log shows on one day only; a planned event written as if it happened; a trait or behaviour line that no log line shows; a guess, suspicion or joke written as fact; anything that takes for granted an event no log line shows; a manner phrase in a Shared history line ("without performing hurt", "as always"). Tracker rows show the current situation only, and never support a trait, a habit or anything about the past.
-- WRONG: the new text contradicts the log or another line of the card: who did what to whom, which act, the order of events, a date, who was there, a name mixed up, or a fact the card states differently elsewhere. Read each change's whole new line (NEW or NEW LINE), not only the replaced words: a clause the change left in place that the log shows is no longer true is WRONG. Two changes that state facts that disagree with each other (one says she left her key behind, another that he set her key on the counter) are WRONG: report it on each of them, saying which the log supports. Also wrong: a line that now says two things that can't both be true (an old part the new fact ends: moving out ends wanting to keep the place; "not the one I'm waiting for" ends wanting someone back; breaking a rule ends keeping it); a secret marked as told or found out when the log shows only something like it happening (crying in front of someone does not tell them about an earlier time she cried); a change to who a secret is hidden from that the person's own Hides line contradicts; something this character told someone written as what they know; two lines that give different figures for the same thing. Also wrong: a line that says more than, or something other than, what its SOURCE says. Compare the line with the quoted words, not with what you remember of the story (an order about the conversation written as a fact about the person it names; a count, a time or a plan the source doesn't have).
+- WRONG: the new text contradicts the log or another line of the card: who did what to whom, which act, the order of events, a date, who was there, a name mixed up, or a fact the card states differently elsewhere. Read each change's whole new line (NEW or NEW LINE), not only the replaced words: a clause the change left in place that the log shows is no longer true is WRONG. Two changes that state facts that disagree with each other (one says she left her key behind, another that he set her key on the counter) are WRONG: report it on each of them, saying which the log supports. Also wrong: a line that now says two things that can't both be true (an old part the new fact ends: moving out ends wanting to keep the place; "not the one I'm waiting for" ends wanting someone back; breaking a rule ends keeping it); a secret marked as told or found out when the log shows only something like it happening (crying in front of someone does not tell them about an earlier time she cried); a change to who a secret is hidden from that the person's own Hides line contradicts; something this character told someone written as what they know; two lines that give different figures for the same thing. Also wrong: a new or changed line that can't be true together with one of the lines listed under it as AGAINST (quote both), unless its SOURCE quotes words that show the other line ended. Also wrong: a line that says more than, or something other than, what its SOURCE says. Compare the line with the quoted words, not with what you remember of the story (an order about the conversation written as a fact about the person it names; a count, a time or a plan the source doesn't have).
 - TWICE: the new text repeats something the card already says on another line, the same fact told the same way (give that line's number), or another change already adds it. Anything involving ${u} belongs only in the entry for ${u} under RELATIONSHIPS, never in HISTORY or KNOWLEDGE. Not a repeat: the same event in two people's entries when each says what it meant between those two, or a SECRETS line and a Hides line naming the same secret.
 - PASSING: the new text writes a passing state into the card: a mood, where someone is right now, what they are doing that day.
 ${stale ? `
@@ -2323,14 +2376,17 @@ kind is one of: lost, unsupported, wrong, twice, passing.
 If there are no problems${stale ? ' and no stale lines' : ''}, reply with exactly: <ok/>`;
 }
 
-export function opsCheckUserPrompt({ card, title, ops, log, trackers = '', only = null, notebook = [] }) {
+export function opsCheckUserPrompt({ card, title, ops, log, trackers = '', only = null, notebook = [], related = null }) {
     const ids = only ? only.map(o => `#${o.id}`) : [];
     return [
         `CHARACTER CARD AS IT IS NOW: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`,
         `WHAT HAPPENED (the log the changes were written from, oldest first):\n<log>\n${(log || []).join('\n')}\n</log>`,
         ...(trackers ? [`THE GAME'S TRACKER ROWS ABOUT ${title} FROM THE LATEST TURN:\n<trackers>\n${trackers}\n</trackers>`] : []),
         ...(notebook.length ? [notebookBlock(title, notebook, { must: !only })] : []),
-        `PROPOSED CHANGES:\n${ops.map(describeOp).join('\n\n')}`,
+        `PROPOSED CHANGES:\n${ops.map((o) => {
+            const r = related && related.get(o.id);
+            return r && r.length && o.type !== 'remove' ? `${describeOp(o)}\nAGAINST (read the new line against each):\n${r.map(x => `line ${x.index + 1}: ${x.text.trim()}`).join('\n')}` : describeOp(o);
+        }).join('\n\n')}`,
         only ? `Check only ${ids.length === 1 ? `change ${ids[0]}` : `changes ${ids.slice(0, -1).join(', ')} and ${ids[ids.length - 1]}`}; the others are listed so you can see what else the card gets. Report every problem in ${ids.length === 1 ? 'it' : 'them'}, or <ok/>.` : 'Report every problem, or <ok/>.',
     ].join('\n\n');
 }
@@ -2354,6 +2410,287 @@ export function parseOpsCheck(reply) {
     const missing = [...text.matchAll(/<missing\b[^>]*>([\s\S]*?)<\/missing>/gi)].map(m => m[1].trim()).filter(Boolean);
     if (!problems.length && !stale.length && !missing.length && !/<ok\s*\/?>/i.test(text)) return null;
     return { problems, stale, missing };
+}
+
+// ---------------------------------------------------------------- whole-card checks (0.12.3)
+
+const LINT_STOP = new Set('a an the and or but of to in on at for with from by as is was were be been it its she he her him his they them their this that these those who what when where which not no so if then than into onto out up down over off about'.split(' '));
+const LINT_DATE_TOK = /^(?:day|days|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|\d+)$/;
+
+/**
+ * The code checks run on every line of a card, not only on the lines a change writes: message counts, running
+ * verdicts, words that count from a day, clock times, stand-ins for body parts, two lines of one section or entry
+ * (lists aside) that share four words in a row, and dated lists out of order (Shared history by its lead date,
+ * Knows by a one-day source tag).
+ * @returns {{index: number, kind: string, problem: string, other?: number}[]} sorted by line
+ */
+export function cardLint(content, { dates = null } = {}) {
+    const lines = String(content ?? '').split(/\r?\n/);
+    const ranges = sectionRanges(content);
+    const labels = lineLabels(content);
+    const kindAt = new Array(lines.length).fill('');
+    for (const r of ranges) for (let i = r.start; i < r.end; i++) kindAt[i] = r.kind;
+    const of = listBlocks(lines);
+    const listOf = i => (of[i] >= 0 && of[i] !== i ? fieldLabel(lines[of[i]]) : '');
+    const out = [];
+    const add = (index, kind, problem, extra = {}) => out.push({ index, kind, problem, ...extra });
+    const skip = (l, i) => !l.trim() || !kindAt[i] || kindAt[i] === 'canon' || kindAt[i] === 'preamble' || headingInfo(l) || (kindAt[i] === 'speech' && SAMPLE_LINE_RE.test(l)) || (of[i] === i);
+    lines.forEach((l, i) => {
+        if (skip(l, i)) return;
+        const c = l.match(COUNT_RE);
+        if (c) add(i, 'count', `Counts messages: "${c[0]}". Count by occasion and write the days ("texted him on Day 32 and Day 33").`);
+        if (listOf(i) !== 'shared history') {
+            const v = l.match(VERDICT_RE);
+            if (v) add(i, 'verdict', `Running verdict: "${v[0]}". Write what happened, dated, in Shared history.`);
+        }
+        const rel = relativeTimeWords(l);
+        if (rel.length) add(i, 'relative', `Counts from a day: ${rel.join(', ')}. Use the named date instead.`);
+        const clock = clockTimes(l);
+        if (clock.length) add(i, 'clock', `Clock time: ${clock.join(', ')}. The date is enough.`);
+        // Stand-ins where the body is described; elsewhere the same words mean something else ("her womanhood").
+        const si = ['body', 'intimacy', 'appearance'].includes(kindAt[i]) ? standInWords(l) : [];
+        if (si.length) add(i, 'standin', standInWarning(si));
+    });
+    // One event once per section: four words in a row shared by two non-list lines of one section or entry.
+    // Names don't count as words of substance (two lines about the same person aren't the same line): entry
+    // headings, the card's first line, and any word the card writes with a capital inside a sentence.
+    const names = new Set();
+    lines.forEach((l) => {
+        const h = headingInfo(l);
+        if (h) for (const w of String(h.core).toLowerCase().match(/\p{L}+/gu) || []) names.add(w);
+        for (const m of l.matchAll(/(?<=[\p{Ll},;:] )(\p{Lu}[\p{L}'’-]+)/gu)) names.add(m[1].toLowerCase().replace(/['’]s$/, ''));
+    });
+    for (const w of String(lines[0] ?? '').toLowerCase().match(/\p{L}+/gu) || []) names.add(w);
+    const words = l => (l.toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) || []).filter(w => !LINT_DATE_TOK.test(w));
+    const groups = new Map();
+    lines.forEach((l, i) => {
+        if (skip(l, i) || listOf(i) || !labels[i]) return;
+        if (!groups.has(labels[i])) groups.set(labels[i], []);
+        groups.get(labels[i]).push(i);
+    });
+    for (const [, idx] of groups) {
+        const seen = new Map();
+        for (const i of idx) {
+            const w = words(lines[i]);
+            for (let k = 0; k + 4 <= w.length; k++) {
+                const sh = w.slice(k, k + 4);
+                if (sh.filter(x => !LINT_STOP.has(x) && !names.has(x) && x.length > 2).length < 2) continue;
+                const key = sh.join(' ');
+                const j = seen.get(key);
+                if (j === undefined) {
+                    seen.set(key, i);
+                } else if (j !== i) {
+                    add(i, 'repeat', `Says the same thing as line ${j + 1} ("${key}"). One event goes in one line per section: keep it in the first line, and say the rest of this one without it.`, { other: j });
+                    break;
+                }
+            }
+        }
+    }
+    // Dated lists in date order.
+    let run = null;
+    lines.forEach((l, i) => {
+        const list = listOf(i);
+        if (!list) {
+            run = null;
+            return;
+        }
+        if (!run || run.head !== of[i]) run = { head: of[i], max: null, at: null };
+        const key = list === 'knows' ? (tagDay(l) === null ? null : { day: tagDay(l), cal: null, rank: null }) : dateKey(l, dates);
+        if (!key || (key.day === null && key.cal === null)) return;
+        if (run.max && compareKeys(key, run.max) < 0) {
+            const label = x => (x.match(/\bDay\s+\d+\b/) || [''])[0] || 'its date';
+            add(i, 'order', `Out of date order: ${list === 'knows' ? `Day ${key.day}` : label(l)} comes after ${list === 'knows' ? `Day ${run.max.day}` : label(lines[run.at])} (line ${run.at + 1}).`, { other: run.at });
+        }
+        if (!run.max || compareKeys(key, run.max) >= 0) {
+            run.max = key;
+            run.at = i;
+        }
+    });
+    return out.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * Whether a quote is in a text, forgiving punctuation, case, an ellipsis or a stutter left out ("I didn't... I
+ * didn't have" quoted as "I didn't have"): four in five of its four-word runs are in the text, the first and the
+ * last among them. A quote of three words or fewer must be there as it is.
+ */
+export function quoteInText(quote, text) {
+    const norm = t => ` ${String(t ?? '').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+    const q = norm(quote).trim().split(' ').filter(Boolean);
+    const hay = norm(text);
+    if (!q.length) return true;
+    if (q.length < 4) return hay.includes(` ${q.join(' ')} `);
+    const runs = [];
+    for (let k = 0; k + 4 <= q.length; k++) runs.push(hay.includes(` ${q.slice(k, k + 4).join(' ')} `));
+    return runs[0] && runs[runs.length - 1] && runs.filter(Boolean).length / runs.length >= 0.8;
+}
+
+/**
+ * The lines a change is checked against: the other lines of its section or entry (lists aside), and, for a change
+ * in a relationship entry, lines elsewhere that name that person in FEARS, SECRETS, GOALS, CONTRADICTIONS and the
+ * Wants, Hides and Now lines of other entries. At most `max`.
+ * @returns {{index: number, text: string}[]}
+ */
+export function relatedLines(content, index, { max = 12 } = {}) {
+    const lines = String(content ?? '').split(/\r?\n/);
+    const labels = lineLabels(content);
+    const kindAt = new Array(lines.length).fill('');
+    for (const r of sectionRanges(content)) for (let i = r.start; i < r.end; i++) kindAt[i] = r.kind;
+    const of = listBlocks(lines);
+    const label = labels[index] || '';
+    const person = label.includes(' / ') ? String(label.split(' / ')[1]).split(/[\s(,]+/)[0] : '';
+    const personRe = person && person.length > 1 ? new RegExp(`(^|[^\\p{L}])${person.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu') : null;
+    const same = [];
+    const elsewhere = [];
+    lines.forEach((l, i) => {
+        if (i === index || !l.trim() || headingInfo(l) || of[i] >= 0 || kindAt[i] === 'canon' || kindAt[i] === 'history') return;
+        if (SAMPLE_LINE_RE.test(l) || dateKey(l, null) || /^\s*[-*•]\s*Shared history\b/i.test(l)) return;
+        if (labels[i] === label) same.push({ index: i, text: l });
+        else if (personRe && personRe.test(l) && (['fears', 'secrets', 'goals', 'contradictions', 'knowledge', 'standing'].includes(kindAt[i]) || (kindAt[i] === 'relationships' && ['wants', 'hides', 'now'].includes(fieldLabel(l))))) elsewhere.push({ index: i, text: l });
+    });
+    return [...same, ...elsewhere].slice(0, max);
+}
+
+// ---------------------------------------------------------------- cuts when a size warning fires (0.12.3)
+
+/**
+ * Lines that may be cut when the card is over its size: lines already on the card (not written in this run), not
+ * from the original card, not Knows items, headings or sample lines, that are either
+ * - a history beat (a Shared history item, or a HISTORY line) that no other line of the card refers to and that no
+ *   later log line calls back to (its quoted words, or three words of substance of its event), or
+ * - a line nearly all of whose words of substance (four in five, at least four) are in one line of another section or entry.
+ * @param {{text: string, origin: object[]}} after from cardAfter
+ * @returns {{index: number, orig: number, kind: 'history'|'repeat', kept?: number, text: string}[]} index in `after`
+ */
+export function sizeCandidates(after, { original = null, logAll = [], ignoreNames = [], dates = null } = {}) {
+    const lines = String(after?.text ?? '').split('\n');
+    const labels = lineLabels(after?.text ?? '');
+    const kindAt = new Array(lines.length).fill('');
+    for (const r of sectionRanges(after?.text ?? '')) for (let i = r.start; i < r.end; i++) kindAt[i] = r.kind;
+    const of = listBlocks(lines);
+    const exclude = new Set([...DATE_WORDS, ...ignoreNames.flatMap(n => String(n).toLowerCase().split(/\s+/))]);
+    const stems = t => new Set([...sigWords(t, exclude)].map(w => w.slice(0, 5)));
+    const listOf = i => (of[i] >= 0 && of[i] !== i ? fieldLabel(lines[of[i]]) : '');
+    const st = lines.map(l => stems(l));
+    // Names (entry headings, words written with a capital inside a sentence) don't make two lines about the same event.
+    const nameStems = new Set();
+    for (const l of lines) {
+        const h = headingInfo(l);
+        if (h) for (const w of String(h.core).toLowerCase().match(/\p{L}+/gu) || []) nameStems.add(w.slice(0, 5));
+        for (const m of l.matchAll(/(?<=[\p{Ll},;:] )(\p{Lu}[\p{L}'’-]+)/gu)) nameStems.add(m[1].toLowerCase().replace(/['’]s$/, '').slice(0, 5));
+    }
+    const out = [];
+    lines.forEach((l, i) => {
+        const o = after?.origin?.[i];
+        if (!o || !('orig' in o)) return; // written in this run
+        if (!l.trim() || headingInfo(l) || of[i] === i || kindAt[i] === 'canon' || kindAt[i] === 'preamble') return;
+        if (original && original.has(l.trim())) return;
+        if (listOf(i) === 'knows') return;
+        if (SAMPLE_LINE_RE.test(l)) return;
+        const w = st[i];
+        if (!w.size) return;
+        const isHistory = listOf(i) === 'shared history' || kindAt[i] === 'history';
+        // SECRETS and CONTRADICTIONS name a fact from another angle on purpose (who it is hidden from, what it clashes with).
+        if (!isHistory && (kindAt[i] === 'secrets' || kindAt[i] === 'contradictions')) return;
+        if (isHistory) {
+            const day = itemKey(l, dates)?.day ?? null;
+            const quotes = quotesIn(l);
+            // Another line of the card refers to it when it names its day, quotes its words, or shares two words of
+            // substance with it (names don't count), outside the beat's own list.
+            const dayRe = day !== null ? new RegExp(`\\bDays?\\s+(?:\\d+\\s*[-–]\\s*)?${day}\\b|\\bDays?\\s+${day}\\b`) : null;
+            const wn = new Set([...w].filter(x => !nameStems.has(x)));
+            const referred = lines.some((x, k) => {
+                if (k === i || !x.trim() || (of[k] >= 0 && of[k] === of[i])) return false;
+                if (dayRe && dayRe.test(x)) return true;
+                if (quotes.some(q => quoteInText(q, x))) return true;
+                return [...wn].filter(s => st[k].has(s)).length >= 2;
+            });
+            const calledBack = (logAll || []).some((lg) => {
+                const d = itemKey(lg, dates)?.day ?? (String(lg).match(/\bDay\s+(\d+)/) ? Number(String(lg).match(/\bDay\s+(\d+)/)[1]) : null);
+                if (day !== null && (d === null || d <= day)) return false;
+                if (quotes.some(q => quoteInText(q, lg))) return true;
+                const lw = stems(lg);
+                return [...w].filter(s => lw.has(s)).length >= 2;
+            });
+            if (!referred && !calledBack) out.push({ index: i, orig: o.orig, kind: 'history', text: l });
+            return;
+        }
+        let best = null;
+        lines.forEach((x, k) => {
+            if (k === i || !x.trim() || labels[k] === labels[i]) return;
+            // Another line that holds nearly all of it (four in five of its words of substance, at least four words).
+            const share = [...w].filter(s => st[k].has(s)).length / w.size;
+            if (share >= 0.8 && w.size >= 4 && (!best || share > best.share)) best = { k, share };
+        });
+        if (best) out.push({ index: i, orig: o.orig, kind: 'repeat', kept: best.k, text: l });
+    });
+    return out;
+}
+
+export function cutSystemPrompt(userName) {
+    const u = userName || 'the player character';
+    return `A character card for a long-running roleplay is over its size. You choose which of the listed lines to cut. The roleplay model reads the whole card on every turn, so a line that says nothing new costs on every reply.
+
+CUT A LINE ONLY WHEN
+- it is a history beat that nothing later refers to: no other line of the card, and no later scene, calls back to it (its words or its event); or
+- another line of the card already holds its fact: quote that line.
+Never cut a line that holds something no other line has: a fact, a stance of ${u}'s, a want, a fear, a secret, words someone said that the card keeps nowhere else. When in doubt, keep it.
+
+WHAT TO RETURN
+For each line you cut, one block, numbered as in the card:
+<cut line="57"><kept>the other line that holds the same fact, quoted</kept></cut>
+or, for a history beat nothing later refers to:
+<cut line="57"/>
+If no listed line should go, return only <none/>.`;
+}
+
+export function cutUserPrompt({ card, title, candidates, tokens, limit, entryTokens = 0, entryCap = 0 }) {
+    return [
+        `CHARACTER CARD AS IT WILL READ: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`,
+        `SIZE: about ${tokens.toLocaleString('en-US')} tokens; warning at ${limit.toLocaleString('en-US')}.${entryCap ? ` The entry for the player character: about ${entryTokens.toLocaleString('en-US')} tokens; warning at ${entryCap.toLocaleString('en-US')}.` : ''}`,
+        `LINES THAT MAY BE CUT:\n${candidates.map(c => `line ${c.index + 1} (${c.kind === 'history' ? 'a history beat nothing on the card refers to' : `much like line ${c.kept + 1}`}): ${c.text.trim()}`).join('\n')}`,
+        'Return only <cut> blocks, or <none/>.',
+    ].join('\n\n');
+}
+
+/** @returns {{line: number, kept: string}[]} */
+export function parseCuts(reply) {
+    const out = [];
+    for (const m of stripThinking(reply).matchAll(/<cut\b([^>]*?)(?:\/>|>([\s\S]*?)<\/cut>)/gi)) {
+        const line = num(attrs(m[1]).line);
+        if (line !== null) out.push({ line, kept: ((m[2] && inner(m[2], 'kept')) || '').trim() });
+    }
+    return out;
+}
+
+/**
+ * The cuts that hold up: a listed candidate; for a repeat, the quoted line is another line of the card that holds
+ * most of the cut line's words of substance; a history beat needs no quote.
+ * @returns {{index: number, orig: number, kind: string, kept: string}[]}
+ */
+export function verifyCuts(cuts, candidates, afterText, ignoreNames = []) {
+    const lines = String(afterText ?? '').split('\n');
+    const exclude = new Set([...DATE_WORDS, ...ignoreNames.flatMap(n => String(n).toLowerCase().split(/\s+/))]);
+    const stems = t => new Set([...sigWords(t, exclude)].map(w => w.slice(0, 5)));
+    const out = [];
+    const seen = new Set();
+    for (const c of cuts) {
+        const cand = candidates.find(x => x.index === c.line - 1);
+        if (!cand || seen.has(cand.index)) continue;
+        if (cand.kind === 'repeat') {
+            if (!c.kept) continue;
+            const k = lines.findIndex((l, n) => n !== cand.index && l.trim() && findLoose(l, c.kept.replace(/^\s*\d{1,4}\s*\|\s?/, '').trim().slice(0, 80)));
+            if (k < 0 || seen.has(k)) continue;
+            const w = stems(cand.text);
+            const kw = stems(lines[k]);
+            if (!w.size || [...w].filter(s => kw.has(s)).length / w.size < 0.8) continue;
+            out.push({ index: cand.index, orig: cand.orig, kind: 'repeat', kept: lines[k].trim() });
+        } else {
+            out.push({ index: cand.index, orig: cand.orig, kind: 'history', kept: '' });
+        }
+        seen.add(cand.index);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- warnings for one change
@@ -2603,7 +2940,7 @@ export function sizeWarnings(text, { tier = 'lead', limit = 0, personaNames = []
 // ---------------------------------------------------------------- sources and line checks (0.12.0)
 
 /** Changes that must quote what they rest on. */
-const NEEDS_SOURCE = new Set(['update', 'sweep', 'portrait', 'stale', 'missing', 'stance']);
+const NEEDS_SOURCE = new Set(['update', 'sweep', 'portrait', 'stale', 'missing', 'stance', 'before']);
 
 /** A behaviour line: how the character acts or talks, which one scene doesn't make. */
 function isBehaviourLine(op) {
@@ -2702,8 +3039,9 @@ export function numbersIn(text) {
     return [...new Set((t.match(NUM_RE) || []).map(x => x.toLowerCase()))];
 }
 
+const SPEECH_RE = /\b(?:said|says|told|tells|asked|asks|answered|answers|admitted|admits|promised|promises|explained|explains|gave (?:her|him|them) (?:why|the reason)|swore)\b/i;
 const COUNT_RE = new RegExp(`\\b(?:\\d+|${NUM_WORDS}|several|a dozen|dozens of|a string of)\\s+(?:more\\s+)?(?:texts?|messages?|calls?|voicemails?|dms?|bubbles?)\\b`, 'gi');
-const VERDICT_RE = /\b(?:kept|keeps|keep)\s+\w+ing\b|\bhas(?:n't| not) stopped\b|\bnever stopped\b|\bwon't stop\b|\bwill not stop\b/gi;
+const VERDICT_RE = /\b(?:kept|keeps|keep)\s+(?:on\s+)?(?:writing|texting|calling|messaging|reaching out|chasing|coming back|showing up|asking|knocking)\b|\bhas(?:n't| not) stopped\b|\bnever stopped\b|\bwon't stop\b|\bwill not stop\b/gi;
 const DATE_IN_LINE_RE = new RegExp(`\\bDay\\s+\\d+\\b|\\b(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS})\\b|\\b\\d{1,2}\\s+(?:${MONTHS})\\b|\\b(?:${MONTHS})\\s+\\d{1,2}\\b`);
 const EVENT_SENTENCE_RE = /^(?:she|he|they|it|\p{Lu}\p{Ll}+)\s+(?:has\s+|had\s+|have\s+)?(?:\p{L}{2,}ed|said|told|went|came|left|took|gave|kept|wrote|sent|saw|met|got|made|found|brought|bought|lost|won|chose|spent|stood)\b/iu;
 
@@ -2817,7 +3155,7 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
         return { warnings, problems, untick };
     }
     // The rewrite of how they are with the player character and the final read touch these lines by design.
-    const byDesign = op.source === 'portrait' || op.source === 'coherence';
+    const byDesign = op.source === 'portrait' || op.source === 'coherence' || op.source === 'size';
     if (op.outside) {
         warnings.push(`${String(op.label || 'This section').split(' / ')[0]} isn't one of the sections you ticked: check before accepting.`);
         if (!byDesign) untick = true;
@@ -2857,6 +3195,22 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
             const have = `${op.sourceText}\n${oldText}`.toLowerCase();
             const extraNums = numbersIn(newText).filter(n => !new RegExp(`\\b${n.replace(/[.,]/g, '[.,]?')}\\b`, 'i').test(have));
             if (extraNums.length) problem(`${extraNums.slice(0, 3).map(n => `"${n}"`).join(', ')} ${extraNums.length === 1 ? "isn't" : "aren't"} in its source.`);
+        }
+    }
+    // What someone said is quoted (0.12.3), and a quote must be in the story: every change, whatever wrote it.
+    if (op.source !== 'dates') {
+        const newOnly = op.result.filter(l => !String(oldText).includes(l.trim())).join('\n');
+        if ((op.list === 'shared history' || op.kind === 'history') && SPEECH_RE.test(newOnly) && !SPEECH_RE.test(oldText) && !quotesIn(newOnly).length && !/["“”]/.test(newOnly)) {
+            problem('Records what was said without their words. Quote their key words exactly, from the log.');
+        }
+        const oldQuotes = quotesIn(oldText);
+        const storyText = `${((src && src.chat) || []).map(messageText).join('\n')}\n${((src && src.log) || []).join('\n')}\n${((src && src.extra) || []).join('\n')}`;
+        for (const q of quotesIn(newOnly)) {
+            if (oldQuotes.some(o => quoteInText(q, o))) continue;
+            if (src && (src.chat || []).length && !quoteInText(q, storyText)) {
+                problem(`Quote not in the story: "${q.slice(0, 120)}". Quote the words as they were said, or leave the quote out.`);
+                break;
+            }
         }
     }
     if (op.source !== 'dates') {

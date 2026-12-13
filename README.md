@@ -193,7 +193,10 @@ also when the model writes it the other way. Notebook rows the check finds missi
   question in their own words; a joke said once stays that day's words. The game's thought rows are not sent to
   the update at all. Every new trait or behaviour line needs a log line that shows it.
 - A Shared history line says what happened and what was said, never how the character took it as a trait
-  ("without performing hurt", "as always").
+  ("without performing hurt", "as always"). A line that records what someone said quotes their key words exactly,
+  from the log, and never rewords their reason or adds to it. A new history line with "said", "told", "gave him
+  why" and the like but no quote is flagged, and so is any quote in a new line that isn't in the story (a stutter
+  or an ellipsis left out is fine; words added are not). Framed phone texts count as story.
 - Contacts are counted by occasion, never by message bubble: "texted him on Day 32 and Day 33", never "five times"
   or "has not stopped since".
 - Where your persona stands with the character and the terms he set (what he will and won't do, what he is or
@@ -219,8 +222,13 @@ also when the model writes it the other way. Notebook rows the check finds missi
   Knows lines against later scenes. When something ended or changed, code lists the lines that may rest on it
   (lines naming the person or "the X" involved, every line of GOALS, SECRETS, CONTRADICTIONS, FEARS, STANDING and
   ORDINARY DAY, and the Now, Wants and Hides lines of the relationship entries), and the pass answers each one
-  with a change or the words that keep it true. A line naming what changed that gets neither shows under
+  with a change or the words that keep it true. Every listed line the pass didn't change, and didn't keep with a
+  log line from the day of the change or later, goes to the fix step as written before the change: it is
+  rewritten to how things are now, removed, or kept by quoting such a log line. One left over shows under
   **Lines that may no longer be true**.
+- The check reads each new or changed line against the other lines of its entry or section, and the lines about
+  that person in FEARS, SECRETS, GOALS, CONTRADICTIONS and other entries (listed under each change as AGAINST). A
+  new line that can't be true with one of them is wrong unless its source quotes words showing the other ended.
 - Dates are the story's named days as the chat headers write them. Words that count from a day (yesterday,
   tonight, "four days clean") are flagged.
 - PERSONALITY only changes when the story shows a lasting change. Those rows are unticked by default and flagged.
@@ -379,6 +387,15 @@ that still has a problem comes unticked, with the problem shown. Dropped changes
 Outdated lines nothing covers, and lines in sections you didn't tick, show at the top under **Lines that may no
 longer be true**.
 
+**Checks on the whole card.** The code checks run on every line of the card as it will be saved, not only on the
+lines a change writes: message counts, running verdicts ("kept writing", "has not stopped"), words that count
+from a day, clock times, stand-ins for body parts (in BODY, INTIMACY and APPEARANCE), two lines of one section or
+entry that say the same thing (four words in a row, two of them words of substance; names and dates don't count),
+and Shared history and Knows lists out of date order (Knows by a one-day source tag). A line a change wrote gets
+the problem itself. A line already on the card that fails goes to the fix step, which rewrites it; a line from the
+original card is only listed, never rewritten, so the author's words stay as they are. Whatever is left shows at
+the top of the review under **Lines already on the card that break a rule**.
+
 Turn these off with **Check each draft** and **Fix what the check finds**. Tighten drafts get the check without
 the fix.
 
@@ -388,14 +405,23 @@ Anything involving your persona lives only in their entry for you, even when oth
 with another person who has an entry goes in that person's entry; HISTORY only gets life changes and events with
 nobody who has an entry.
 
-The size check warns and never cuts anything. A card's tier is the one its first lines name ("— Lead character"),
+A card's tier is the one its first lines name ("— Lead character"),
 or else comes from its size before its first update in this chat: up to about 900 tokens minor (warning at 700),
 up to about 2,300 supporting (warning at 1,800), anything larger lead, with the warning at **Lead card warning at**
 (7,000 tokens by default; the template's 5,000 for a lead is a minimum, not a ceiling; 0 turns it off). The list
 and the review show the card against its warning size, and the review also warns when the entry for your persona
 passes **Persona entry warning at** (30% of the card's limit by default). The entry is the RELATIONSHIPS heading
-that starts with your persona's name, whatever follows in brackets; when none is found, the review says so. When the
-entry is over, its Shared history lines that nothing else on the card refers to are offered as removals, unticked. Updates are told the card's size and
+that starts with your persona's name, whatever follows in brackets; when none is found, the review says so.
+
+**Cuts when a warning fires.** When the card with the ticked changes is over its warning, or the entry for your
+persona over its share, the update cuts what nothing needs. Code picks the candidates: lines already on the card,
+added in play (your persona's entry counts as added in play), never from the original card, never Knows items,
+stances, sample lines or lines this run wrote, that are either a history beat no other line of the card refers to
+and no later log line calls back to (its quoted words or its event), or a line nearly all of whose words of
+substance are in one line of another section (not SECRETS or CONTRADICTIONS, which name facts from another angle
+on purpose). One request chooses among them and, for a repeat, quotes the line that keeps the fact; it never cuts a
+line that holds something no other line has. Code checks each cut, and the ones that hold up come ticked, marked
+"Cut for size", until the card is under. Updates are told the card's size and
 that limit: an update may not take a card over it, and a card that is already over still gets every lasting fact,
 as short as it can be. They
 also say each thing once (anything with your persona only in the entry for you, events in HISTORY, Knowledge only

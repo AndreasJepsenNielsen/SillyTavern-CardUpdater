@@ -944,7 +944,7 @@ test('0.7.1: rule breaks are problems: they untick the change and go to the fix 
     const wc = U.opWarnings(chain);
     assert.ok(wc.untick && wc.problems.length === 1 && wc.problems[0].startsWith('Reads as a chain of dates'));
     const [clock] = U.resolveOps(card, [{ id: 1, type: 'add', line: 5, find: null, text: '  - Day 10 - Monday 26 May: she told Ellis at 9:15 PM.' }], ranges);
-    assert.ok(U.opWarnings(clock).untick && U.opWarnings(clock).problems[0].startsWith('Clock time'));
+    assert.ok(U.opWarnings(clock).untick && U.opWarnings(clock).problems.some(p => p.startsWith('Clock time')));
     const [cut] = U.resolveOps(card, [{ id: 1, type: 'edit', line: 3, find: null, text: '- Now: hers.' }], ranges);
     assert.deepEqual(U.opWarnings(cut).problems, [], 'what an edit cuts is shown, not a rule break');
     assert.ok(U.fixUserPrompt({ card: 'C', title: 'J', sections: [], log: [], ops: [chain], problems: [{ id: 1, kind: 'rule', text: 'Reads as a chain of dates.' }], stale: [] }).includes('#1 BREAKS A RULE: Reads as a chain of dates.'));
@@ -1766,7 +1766,7 @@ test('0.12.2: his stances are logged in his words, must reach Knows, and are nev
     const fx = U.fixSystemPrompt('Sam');
     assert.ok(fx.includes('A Knows item about where Sam stands or a term he set is never dropped') && fx.includes('<change stance="1,2" type="add" after="80">'));
     const fu = U.fixUserPrompt({ card: 'C', title: 'J', sections: [], log: [], ops: [], problems: [], stale: [], stances: ['- Day 39 - Tuesday 24 June: Stance: "That Tuesday might still cost you me." (#812)'] });
-    assert.ok(fu.includes("STANCES THE CARD DOESN'T HOLD YET") && fu.includes('1. - Day 39') && fu.includes('and the missing stances'));
+    assert.ok(fu.includes("STANCES THE CARD DOESN'T HOLD YET") && fu.includes('1. - Day 39') && fu.includes(', the missing stances'));
     assert.deepEqual(U.parseOps('<change stance="1,2" type="add" after="9"><new>  - "x y z" (him, Day 39)</new></change>').ops[0].stance, [1, 2]);
     const log = ['- Day 39 - Tuesday 24 June: Stance: "That Tuesday might still cost you me." (#812)', '- Day 39 - Tuesday 24 June: she texts Ellis. (#813)', '- Day 39 - Tuesday 24 June: Stance: "Every time you say you love me I will think of you with him." (#815)'];
     const st = U.stanceLines(log);
@@ -1834,4 +1834,133 @@ test('0.12.2: new lines after the same line go in date order', () => {
     const bad = U.cardAfter(late, [{ id: 9, type: 'add', index: 3, result: ['  - Day 34 - Thursday 19 June: b.'] }]);
     assert.match(U.outOfOrder(bad).get(9) || '', /Out of date order: Day 34 comes after Day 37/);
     assert.deepEqual(U.orderAdds([{ result: ['- undated'] }, { result: ['- Day 5: x'] }, { result: ['- Day 2: y'] }]).map(o => o.result[0]), ['- undated', '- Day 2: y', '- Day 5: x']);
+});
+
+// ---------------------------------------------------------------- 0.12.3
+
+const LINT_CARD = [
+    'MAYA — Lead character', '',
+    'CANON POINT', 'Written, updated with the story up to Day 39 - Tuesday 24 June.', '',
+    'IDENTITY',
+    '- Paid companion of Theo until she ended the arrangement on Day 39 - Tuesday 24 June.',
+    '- Her terms with Theo, until she ended the arrangement: paid, and exclusive.',
+    '- Being called a kept thing makes her cold; she keeps everything waxed.', '',
+    'SPEECH AND VOICE', 'Cool and low.', 'Sample lines:', '1. (Cold) "I texted you seven times."', '',
+    'LIMITS', '- Hidden from Theo; he was told a friend.', '- Hidden from Theo; he was told the boxes were storage.', '',
+    'RELATIONSHIPS', '', 'SAM',
+    '- Now: since Day 32 she has sent him seven texts in two sittings.',
+    '- Knows:',
+    '  - he swims every day (him, Days 3-5).',
+    '  - he grew up by the sea (him, Day 8 - Saturday 24 May).',
+    '  - "That Tuesday might still cost you me." (him, Day 39 - Tuesday 24 June)',
+    '  - "J says hi." (him, Day 14 - Friday 30 May)',
+    '- Shared history:',
+    '  - Day 30 - Sunday 15 June: he ended it.',
+    '  - Day 32 - Tuesday 17 June: she texted him.',
+    '  - Day 31 - Monday 16 June: she knocked.', '',
+    'APPEARANCE', '- Tall.',
+].join('\n');
+
+test('0.12.3: the code checks run on every line of the card', () => {
+    const found = U.cardLint(LINT_CARD);
+    const at = (n, kind) => found.find(f => f.index === n - 1 && f.kind === kind);
+    assert.ok(at(23, 'count'), 'a carried-over line that counts texts');
+    assert.ok(at(8, 'repeat') && at(8, 'repeat').other === 6, 'the same event twice in IDENTITY');
+    assert.ok(at(28, 'order') && /Day 14 comes after Day 39/.test(at(28, 'order').problem), 'Knows by its one-day source tag');
+    assert.ok(at(32, 'order') && /Day 31 comes after Day 32/.test(at(32, 'order').problem), 'Shared history by its lead date');
+    assert.ok(!found.some(f => f.index === 8), '"kept thing" and "keeps everything" are not running verdicts');
+    assert.ok(!found.some(f => f.index === 13), 'sample lines keep their own words');
+    assert.ok(!found.some(f => f.index === 17), 'two lines about the same person are not the same line');
+    assert.ok(!found.some(f => f.index === 25), 'a range in a source tag has no one day');
+    assert.equal(found.length, 4, JSON.stringify(found.map(f => [f.index + 1, f.kind])));
+});
+
+test('0.12.3: a quote is found with a stutter or an ellipsis left out, not with words added', () => {
+    const said = 'Because a no starts questions, and I didn\'t... I didn\'t have a no in me that could survive them.';
+    assert.ok(U.quoteInText('a no starts questions, and I didn\'t have a no in me that could survive them', said));
+    assert.ok(!U.quoteInText('a no to Ellis starts questions that end at the door', said));
+    assert.ok(U.quoteInText('a no', said) && !U.quoteInText('a yes', said));
+});
+
+test('0.12.3: what someone said is quoted, and a quote must be in the story', () => {
+    const chat = [{ is_user: false, mes: 'Because a no starts questions, and I didn\'t... I didn\'t have a no in me that could survive them.' }];
+    const base = { id: 1, type: 'add', kind: 'relationships', label: 'RELATIONSHIPS / SAM', list: 'shared history', oldLine: '', source: 'update', sourceText: '- Day 39: she gave him why. (#0)' };
+    const src = { chat, log: ['- Day 39: she gave him why. (#0)'] };
+    const unquoted = U.opWarnings({ ...base, result: ['  - Day 39 - Tuesday 24 June: she told him a no to Theo starts questions that end at his door.'] }, { src });
+    assert.ok(unquoted.problems.some(p => p.startsWith('Records what was said without their words')), JSON.stringify(unquoted.problems));
+    const invented = U.opWarnings({ ...base, result: ['  - Day 39 - Tuesday 24 June: she told him "a no starts questions that end at your door."'] }, { src });
+    assert.ok(invented.problems.some(p => p.startsWith('Quote not in the story')), JSON.stringify(invented.problems));
+    const right = U.opWarnings({ ...base, result: ['  - Day 39 - Tuesday 24 June: she gave him why: "a no starts questions, and I didn\'t have a no in me that could survive them."'] }, { src });
+    assert.ok(!right.problems.some(p => /without their words|Quote not in the story/.test(p)), JSON.stringify(right.problems));
+});
+
+test('0.12.3: a change is checked against its own entry and the lines about that person elsewhere', () => {
+    const card = ['MAYA', '', 'FEARS', '- Theo finding out about Sam.', '', 'RELATIONSHIPS', 'THEO', '- Wants: out, on her own clock.', '- Hides: Sam, and the move.', '- Shared history:', '  - Day 9: dinner.', '', 'SAM', '- Wants: Theo never to learn about him.', '', 'APPEARANCE', '- Tall.'].join('\n');
+    const r = U.relatedLines(card, 7).map(x => x.index + 1);
+    assert.deepEqual(r, [9, 4, 14], 'the same entry first (Hides), then FEARS and another entry\'s Wants that name Theo; not the history list');
+    const up = U.opsCheckUserPrompt({ card: 'C', title: 'Maya', ops: [{ id: 2, type: 'edit', line: 8, label: 'RELATIONSHIPS / THEO', oldLine: '- Wants: out.', result: ['- Wants: she is done lying to him.'] }], log: [], related: new Map([[2, U.relatedLines(card, 7)]]) });
+    assert.ok(up.includes('AGAINST (read the new line against each):\nline 9: - Hides: Sam, and the move.\nline 4: - Theo finding out about Sam.'));
+    assert.ok(U.opsCheckSystemPrompt('Sam').includes('can\'t be true together with one of the lines listed under it as AGAINST'));
+});
+
+test('0.12.3: lines written before the change, and carried-over lines that break a rule, go to the fix step', () => {
+    const fx = U.fixSystemPrompt('Sam');
+    assert.ok(fx.includes('<change lint="19" type="edit" line="19">') && fx.includes('<change before="19" type="remove" line="19">') && fx.includes('<holds line="19">the log line, as it reads</holds>'));
+    const fu = U.fixUserPrompt({ card: 'C', title: 'J', sections: [], log: [], ops: [], problems: [], stale: [], lint: [{ line: 22, label: 'RELATIONSHIPS / SAM', text: '- Now: seven texts.', problem: 'Counts messages: "seven texts".' }], before: [{ index: 32, label: 'CONTRADICTIONS', text: '- Lives as a secret.' }], changeDay: 'Day 39' });
+    assert.ok(fu.includes('LINES ALREADY ON THE CARD THAT BREAK A RULE:\nline 22 (RELATIONSHIPS / SAM): - Now: seven texts.\n  -> Counts messages') && fu.includes('LINES WRITTEN BEFORE THE CHANGE ON Day 39') && fu.includes('line 33 (CONTRADICTIONS): - Lives as a secret.'));
+    const p = U.parseOps('<change lint="22" type="edit" line="22"><new>- Now: x.</new></change><change before="33" type="remove" line="33"></change>');
+    assert.equal(p.ops[0].lint, 22);
+    assert.equal(p.ops[1].before, 33);
+    assert.equal(U.changeDayOf({ now: ['- She ended the arrangement with Theo on Day 39 - Tuesday 24 June.', '- Lives with Sam.'] }), 39);
+    assert.equal(U.changeDayOf({ now: ['- Lives with Sam.'], log: ['- Day 37: a.', '- Day 38: b.'] }), 38);
+    const log = ['- Day 36 - Sunday 21 June: she hides Sam from Theo. (#700)', '- Day 39 - Tuesday 24 June: she texts Theo she moved out. (#812)'];
+    assert.ok(U.holdsVerified('she texts Theo she moved out', log, 39));
+    assert.ok(!U.holdsVerified('she hides Sam from Theo', log, 39), 'a log line from before the change keeps nothing');
+    assert.ok(!U.holdsVerified('nothing like this was said', log, 39));
+});
+
+test('0.12.3: a new Knows item goes in date order by its source tag', () => {
+    const content = ['MAYA', '', 'RELATIONSHIPS', 'SAM', '- Knows:', '  - a (him, Day 8 - Saturday 24 May).', '  - b (him, Day 39 - Tuesday 24 June).', '', 'APPEARANCE', '- Tall.'].join('\n');
+    const ops = U.resolveOps(content, [{ id: 1, type: 'add', line: 7, text: '  - "J says hi." (him, Day 14 - Friday 30 May)' }], U.updatableRanges(content));
+    assert.equal(ops[0].index, 5, 'after the Day 8 item, before the Day 39 one');
+    assert.equal(U.applyOps(content, ops).split('\n')[6], '  - "J says hi." (him, Day 14 - Friday 30 May)');
+});
+
+test('0.12.3: cuts for size: only beats nothing refers to and lines another line holds, checked in code', () => {
+    const content = [
+        'MAYA — Lead character', '',
+        'IDENTITY', '- Paints large figures in oil on the floor of her flat.', '',
+        'PAINTING', '- Large figures in oil, painted on the floor of her flat.', '',
+        'RELATIONSHIPS', 'SAM',
+        '- Now: apart since he ended it on Day 30.',
+        '- Knows:', '  - he swims every day (him, Day 3 - Monday 19 May).',
+        '- Shared history:',
+        '  - Day 2 - Sunday 18 May: food knock at the door, a bowl of noodles.',
+        '  - Day 4 - Tuesday 20 May: drinks at the hotel rooftop bar.',
+        '  - Day 6 - Thursday 22 May: pool deck, the green umbrella.',
+        '  - Day 30 - Sunday 15 June: he ended it.', '',
+        'APPEARANCE', '- Tall.',
+    ].join('\n');
+    const after = U.cardAfter(content, []);
+    const original = new Set(['- Paints large figures in oil on the floor of her flat.']);
+    const logAll = ['- Day 35 - Friday 20 June: she remembers the green umbrella at the pool. (#900)'];
+    const c = U.sizeCandidates(after, { original, logAll, ignoreNames: ['Maya', 'Sam'] });
+    const at = n => c.find(x => x.index === n - 1);
+    assert.equal(at(7)?.kind, 'repeat', 'PAINTING repeats an IDENTITY line');
+    assert.equal(at(7)?.kept, 3);
+    assert.ok(!at(4), 'a line from the original card is never cut');
+    assert.equal(at(15)?.kind, 'history', 'Day 2: nothing refers to it');
+    assert.equal(at(16)?.kind, 'history', 'Day 4: nothing refers to it');
+    assert.ok(!at(17), 'Day 6: a later log line calls back to it');
+    assert.ok(!at(13), 'Knows items are never cut');
+    assert.ok(!at(18), 'Day 30: the Now line refers to it');
+    assert.ok(U.cutSystemPrompt('Sam').includes('Never cut a line that holds something no other line has'));
+    const cuts = U.parseCuts('<cut line="7"><kept>3| - Paints large figures in oil on the floor of her flat.</kept></cut><cut line="15"/><cut line="17"/><cut line="13"><kept>nothing</kept></cut>');
+    assert.deepEqual(cuts.map(x => x.line), [7, 15, 17, 13]);
+    const ok = U.verifyCuts(cuts, c, after.text, ['Maya', 'Sam']);
+    assert.deepEqual(ok.map(x => x.index + 1), [7, 15], 'not a line that is no candidate');
+    assert.equal(ok[0].kept, '- Paints large figures in oil on the floor of her flat.');
+    assert.deepEqual(U.verifyCuts([{ line: 7, kept: 'a line the card does not have' }], c, after.text), [], 'a repeat needs the line that holds it');
+    const built = U.cardAfter(content, [{ id: 5, type: 'add', index: 15, result: ['  - Day 3 - Monday 19 May: written in this run.'] }]);
+    assert.ok(!U.sizeCandidates(built, { original, logAll }).some(x => x.text.includes('written in this run')), 'lines this run wrote are never cut');
 });

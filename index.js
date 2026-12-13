@@ -16,12 +16,13 @@ import {
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
+    cardLint, relatedLines, sizeCandidates, cutSystemPrompt, cutUserPrompt, parseCuts, verifyCuts, changeDayOf, holdsVerified,
 } from './updater.js';
 import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.12.2'; // keep in step with manifest.json
+const VERSION = '0.12.3'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -696,6 +697,8 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     };
     // Where he stands, or a term he set, in his words: every one must end up in the Knows list of his entry.
     job.stances = stanceLines(job.log);
+    // The whole log kept for this card, for telling whether a later scene calls back to a history beat.
+    job.logAll = log.lines.slice();
     const progress = what => ({ contentChars, reasoningChars }) => status.text(`${card.title} (${counter}): ${what}… ${elapsed()} · thinking ${reasoningChars.toLocaleString()} chars · writing ${contentChars.toLocaleString()} chars`);
     status.text(`${card.title} (${counter}): updating the card from ${job.log.length} log lines…`);
     let reply;
@@ -744,6 +747,9 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             const first = ops.length;
             ops = resolveOps(content, [...ops, ...found.ops.map((o, k) => ({ ...o, id: first + k + 1, source: 'sweep' }))], ranges, { dates });
             sweep = { ran: true, changes: found.ops.length, toTest, holds: parseHolds(sweepReply) };
+            job.toTest = toTest;
+            job.sweepHolds = sweep.holds;
+            job.changeDay = changeDayOf({ now: parsed.now, ops: ops.filter(o => !o.invalid), log: job.log });
         } catch (err) {
             if (signal?.aborted) {
                 block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
@@ -869,22 +875,61 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             result.coherence = { ran: true, failed: err?.message || String(err) };
         }
     }
-    // When the entry for the player character is over its size, its history lines nothing else on the card refers to
-    // are offered as removals, unticked.
+    // Step 5: when a size warning fires, cut lines nothing needs (0.12.3): history beats no line of the card and no
+    // later scene refers to, and lines another line already holds. Code picks the candidates, the model chooses and
+    // quotes what keeps each fact, and code checks each cut. Cuts that hold up come ticked, until it is under.
+    result.cuts = { ran: false };
     try {
-        const ticked = result.ops.filter(o => !o.invalid && !o.found?.length);
-        const size = sizeWarnings(applyOps(content, ticked), { tier: tier.tier, limit: tier.limit, personaNames, share: Number(s.entryShare) || 0 });
-        if (size.entryCap && size.entryTokens > size.entryCap) {
-            const touched = new Set(result.ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
-            const idx = unreferencedHistory(content, personaNames, card.names || []).filter(i => !touched.has(i));
-            if (idx.length) {
-                let next = Math.max(0, ...result.ops.map(o => o.id)) + 1;
-                const extra = resolveOps(content, idx.map(i => ({ id: next++, type: 'remove', line: i + 1, find: null, text: '', reason: 'Nothing else on the card refers to this history line.', source: 'history' })), ranges, { dates });
-                result.ops.push(...extra.filter(o => !o.invalid));
-            }
+        const retoldC = retellings(result.ops, [...(card.names || []), ...personaNames]);
+        const ticked = result.ops.filter(o => !o.invalid && !o.found?.length && !opWarnings(o, { personaNames, dates, original: job.original, src: job.src, retold: retoldC }).untick);
+        const aft = cardAfter(content, ticked);
+        const share = Number(s.entryShare) || 0;
+        const size = sizeWarnings(aft.text, { tier: tier.tier, limit: tier.limit, personaNames, share });
+        const overCard = () => tier.limit && sizeNow > tier.limit;
+        const overEntry = () => size.entryCap && entryNow > size.entryCap;
+        let sizeNow = size.tokens;
+        let entryNow = size.entryTokens;
+        if (overCard() || overEntry()) {
+            const ignore = [...(card.names || []), ...personaNames];
+            const cands = sizeCandidates(aft, { original: job.original, logAll: job.logAll, ignoreNames: ignore, dates });
+            if (cands.length) {
+                status.text(`${card.title} (${counter}): over its size, choosing what to cut…`);
+                const cutReply = await sendWithRetry(s, cutSystemPrompt(c.name1), cutUserPrompt({
+                    card: numberAfter(aft, ticked), title: card.title, candidates: cands, tokens: size.tokens, limit: tier.limit, entryTokens: size.entryTokens, entryCap: size.entryCap,
+                }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('choosing what to cut for size') });
+                result.raws.push(['Reply for cuts for size', cutReply]);
+                const ok = verifyCuts(parseCuts(cutReply), cands, aft.text, ignore);
+                const entryIdx = personaEntryLines(aft.text, personaNames);
+                const busy = new Set(result.ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
+                const take = [];
+                for (const cut of ok) {
+                    if (!overCard() && !overEntry()) break;
+                    if (busy.has(cut.orig)) continue;
+                    // Only cut for the entry while the entry is what is over, unless the whole card is.
+                    if (!overCard() && !entryIdx.has(cut.index)) continue;
+                    const t = approxTokens(String(aft.text.split('\n')[cut.index] || '').length + 1);
+                    sizeNow -= t;
+                    if (entryIdx.has(cut.index)) entryNow -= t;
+                    take.push(cut);
+                }
+                if (take.length) {
+                    let next = Math.max(0, ...result.ops.map(o => o.id)) + 1;
+                    const cutOps = resolveOps(content, take.map(cut => ({
+                        id: next++, type: 'remove', line: cut.orig + 1, find: null, text: '', source: 'size', keptLine: cut.kept,
+                        reason: cut.kind === 'repeat' ? 'Over the size warning: another line already holds this.' : 'Over the size warning: nothing on the card or later in the story refers to this beat.',
+                    })), ranges, { dates });
+                    result.ops.push(...cutOps.filter(o => !o.invalid));
+                }
+                result.cuts = { ran: true, candidates: cands.length, cut: take.length, before: size.tokens, after: sizeNow };
+            } else result.cuts = { ran: true, candidates: 0, cut: 0, before: size.tokens, after: sizeNow };
         }
     } catch (err) {
-        console.warn(LOG, 'history suggestions', err);
+        if (signal?.aborted) {
+            block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
+            return;
+        }
+        console.error(LOG, err);
+        result.cuts = { ran: true, failed: err?.message || String(err) };
     }
     renderOpsReview(job, result, parsed, block, { took: elapsed, logInfo: { key: plan.key, appliedTo: log.lines.length, newLines }, edited });
 }
@@ -896,19 +941,48 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
 async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed, progress }) {
     const c = ctx();
     const title = job.card.title;
-    const out = { ops: firstOps, dropped: [], stale: [], missing: [], missingLeft: [], stances: [], general: [], check: { ran: false }, fix: { ran: false }, recheck: { ran: false }, conflicts: [], raws: [] };
+    const out = { ops: firstOps, dropped: [], stale: [], missing: [], missingLeft: [], stances: [], lint: [], lintListed: [], before: [], general: [], check: { ran: false }, fix: { ran: false }, recheck: { ran: false }, conflicts: [], raws: [] };
     // The rewrite of how they are with the player character comes from the scenes, not the log, so the log check skips it.
     const live = firstOps.filter(op => !op.invalid && op.source !== 'dates' && op.source !== 'portrait');
     // Stances from the log that no change puts on the card (checked in code, so it holds even when the check misses it).
     const personaNamesC = nameVariants(c.name1 || '');
-    out.stances = missingStances(job.stances || [], cardAfter(job.content, firstOps.filter(o => !o.invalid)).text, personaNamesC);
-    if (!s.checkDrafts || (!live.length && !job.notebook.length && !out.stances.length)) return out;
+    const aft0 = cardAfter(job.content, firstOps.filter(o => !o.invalid));
+    out.stances = missingStances(job.stances || [], aft0.text, personaNamesC);
+    // Every code check on every line of the card (0.12.3). A line already on the card that fails goes to the fix
+    // step; a line from the original card is listed, never rewritten; a line a change wrote gets the problem itself.
+    const labels0 = lineLabels(job.content);
+    const lintOps = new Map();
+    for (const e of cardLint(aft0.text, { dates: job.dates })) {
+        const o = aft0.origin[e.index];
+        const oo = e.other !== undefined ? aft0.origin[e.other] : null;
+        const opId = o && 'op' in o ? o.op : (oo && 'op' in oo && (e.kind === 'repeat' || e.kind === 'order') ? oo.op : null);
+        if (opId != null) {
+            if (e.kind === 'repeat' || e.kind === 'order') {
+                if (!lintOps.has(opId)) lintOps.set(opId, []);
+                lintOps.get(opId).push(e.problem);
+            }
+            continue;
+        }
+        if (!o || !('orig' in o)) continue;
+        const line = job.content.split(/\r?\n/)[o.orig];
+        const item = { line: o.orig + 1, label: labels0[o.orig], text: line.trim(), problem: e.problem, kind: e.kind };
+        const list = job.original && job.original.has(line.trim()) ? out.lintListed : out.lint;
+        const same = list.find(x => x.line === item.line);
+        if (same) same.problem += ` ${item.problem}`;
+        else list.push(item);
+    }
+    // Lines that may rest on something that ended, the pass for lines no longer true didn't change, and didn't
+    // keep with a log line from that day or later: the fix step rewrites, removes, or keeps them with such a line.
+    const touched0 = new Set(firstOps.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
+    out.before = (job.toTest || []).filter(x => !touched0.has(x.index) && !(job.sweepHolds && holdsVerified(job.sweepHolds.get(x.index + 1), job.logAll || job.log, job.changeDay)));
+    if (!s.checkDrafts || (!live.length && !job.notebook.length && !out.stances.length && !out.lint.length && !out.before.length)) return out;
     const say = what => status?.text(`${title} (${counter}): ${what}… ${elapsed()}`);
 
     say('checking the changes');
     let found;
     try {
-        const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: job.notebook }), {
+        const related = new Map(live.map(o => [o.id, relatedLines(job.content, o.index)]));
+        const reply = await sendWithRetry(s, opsCheckSystemPrompt(c.name1), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: job.notebook, related }), {
             signal, reasoning: s.checkThinking, onProgress: progress('checking the changes'),
         });
         out.raws.push(['Check reply', reply]);
@@ -949,14 +1023,15 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const retold = retellings(firstOps, [...(job.card.names || []), ...personaNames]);
     for (const op of live) {
         const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
-        if (w.problems.length) op.codeProblems = w.problems;
+        const extra = lintOps.get(op.id) || [];
+        if (w.problems.length || extra.length) op.codeProblems = [...w.problems, ...extra.filter(t => !w.problems.includes(t))];
     }
     const flagged = [...live.filter(op => op.found?.length || op.codeProblems?.length), ...broken];
     const fixable = out.stale.filter(x => x.editable);
     out.missingLeft = out.missing.slice();
-    if (!s.fixDrafts || (!flagged.length && !fixable.length && !out.missing.length && !out.stances.length)) return out;
+    if (!s.fixDrafts || (!flagged.length && !fixable.length && !out.missing.length && !out.stances.length && !out.lint.length && !out.before.length)) return out;
 
-    say(`fixing ${[flagged.length ? `${flagged.length} change${flagged.length === 1 ? '' : 's'}` : '', fixable.length ? `${fixable.length} stale line${fixable.length === 1 ? '' : 's'}` : '', out.missing.length ? `${out.missing.length} missing notebook line${out.missing.length === 1 ? '' : 's'}` : '', out.stances.length ? `${out.stances.length} missing stance${out.stances.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`);
+    say(`fixing ${[flagged.length ? `${flagged.length} change${flagged.length === 1 ? '' : 's'}` : '', fixable.length ? `${fixable.length} stale line${fixable.length === 1 ? '' : 's'}` : '', out.missing.length ? `${out.missing.length} missing notebook line${out.missing.length === 1 ? '' : 's'}` : '', out.stances.length ? `${out.stances.length} missing stance${out.stances.length === 1 ? '' : 's'}` : '', out.lint.length ? `${out.lint.length} line${out.lint.length === 1 ? '' : 's'} breaking a rule` : '', out.before.length ? `${out.before.length} line${out.before.length === 1 ? '' : 's'} written before the change` : ''].filter(Boolean).join(', ')}`);
     let fixReply;
     try {
         fixReply = await sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
@@ -964,6 +1039,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             ops: [...live, ...broken].sort((a, b) => a.id - b.id),
             problems: flagged.flatMap(op => [...(op.found || []).map(f => ({ id: op.id, ...f })), ...(op.codeProblems || []).map(t => ({ id: op.id, kind: 'rule', text: t }))]),
             stale: fixable, missing: out.missing, notebook: job.notebook, stances: out.stances,
+            lint: out.lint, before: out.before, changeDay: Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : '',
             tokens: job.tokens, limit: job.limit, days: job.days,
         }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('fixing what the check found') });
         out.raws.push(['Fix reply', fixReply]);
@@ -975,7 +1051,11 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     }
     const fx = parseOps(fixReply);
     out.conflicts.push(...fx.conflicts);
-    const summary = { ran: true, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0, stancesAdded: 0, refused: 0 };
+    const summary = { ran: true, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0, stancesAdded: 0, refused: 0, lintFixed: 0, beforeFixed: 0, beforeHeld: 0 };
+    // Lines written before the change that the fix step kept, with a log line from that day or later.
+    const fixHolds = parseHolds(fixReply);
+    out.beforeHeld = new Set(out.before.filter(x => holdsVerified(fixHolds.get(x.index + 1), job.logAll || job.log, job.changeDay)).map(x => x.index));
+    summary.beforeHeld = out.beforeHeld.size;
     let ops = [...firstOps];
     for (const d of fx.drops) {
         const op = ops.find(o => o.id === d.ref && !o.dropped);
@@ -1007,6 +1087,16 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             ops[ops.indexOf(target)] = next;
             revisedIds.add(target.id);
             summary.fixed++;
+        } else if (raw.ref === null && raw.lint !== null && raw.lint !== undefined) {
+            const id = nextId++;
+            ops.push({ ...raw, id, source: 'lint', lintFor: raw.lint });
+            revisedIds.add(id);
+            summary.lintFixed++;
+        } else if (raw.ref === null && raw.before !== null && raw.before !== undefined) {
+            const id = nextId++;
+            ops.push({ ...raw, id, source: 'before', beforeFor: raw.before });
+            revisedIds.add(id);
+            summary.beforeFixed++;
         } else if (raw.ref === null && raw.stance?.length) {
             const id = nextId++;
             ops.push({ ...raw, id, source: 'stance' });
@@ -1113,10 +1203,22 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const personaNames = nameVariants(ctx().name1 || '');
     const ignoreNames = [...(card.names || []), ...personaNames];
     const retold = retellings(result.ops, ignoreNames);
+    // Whole-card checks that land on a line a change wrote (the same thing said twice in a section, a list out of
+    // date order) count as that change's problem.
+    const aftAll = cardAfter(content, result.ops.filter(o => !o.invalid));
+    const lintProblems = new Map();
+    for (const e of cardLint(aftAll.text, { dates: job.dates })) {
+        if (e.kind !== 'repeat' && e.kind !== 'order') continue;
+        const o = aftAll.origin[e.index];
+        if (!o || !('op' in o) || o.op == null) continue;
+        if (!lintProblems.has(o.op)) lintProblems.set(o.op, []);
+        lintProblems.get(o.op).push(e.problem);
+    }
     const items = result.ops.filter(op => op.invalid !== 'It leaves the line as it is.' && !(op.source === 'dates' && op.invalid)).map((op) => {
         const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
-        const problems = (op.found || []).length > 0;
-        return { op, baseWarnings: w.warnings, problems: w.problems, accept: !op.invalid && !w.untick && !problems };
+        const extra = (lintProblems.get(op.id) || []).filter(t => !w.problems.includes(t));
+        const problems = (op.found || []).length > 0 || extra.length > 0;
+        return { op, baseWarnings: w.warnings, problems: [...w.problems, ...extra], accept: !op.invalid && !w.untick && !problems };
     });
     items.sort((a, b) => (a.op.index ?? 1e9) - (b.op.index ?? 1e9) || (a.op.type === 'add') - (b.op.type === 'add') || a.op.id - b.op.id);
 
@@ -1143,9 +1245,16 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const sw0 = result.sweep || {};
     const touchedNow = new Set(result.ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
     const unanswered = (sw0.toTest || []).filter(x => x.named && !touchedNow.has(x.index) && !(sw0.holds && sw0.holds.has(x.index + 1)));
+    // Lines written before the change that nothing rewrote, removed, or kept with a log line from that day or later.
+    const unresolved = result.fix?.ran && (result.before || []).length
+        ? result.before.filter(x => !touchedNow.has(x.index) && !(result.beforeHeld && result.beforeHeld.has(x.index)))
+        : null;
+    const changeDay = Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : 'the change';
     const outdated = [
         ...stale.map(x => `line ${x.line} (${x.label}): ${x.text}${x.allowed ? '' : ' — not in the sections you ticked'}`),
-        ...unanswered.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — rests on something that ended or changed; the pass for lines no longer true didn't answer it`),
+        ...(unresolved
+            ? unresolved.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — written before ${changeDay}; not rewritten, and not kept with a log line from that day or later`)
+            : unanswered.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — rests on something that ended or changed; the pass for lines no longer true didn't answer it`)),
         ...(parsed.conflicts || []), ...(result.conflicts || []),
     ];
     const missingHtml = result.missingLeft.length
@@ -1175,6 +1284,9 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (fx.missingAdded) did.push(`${fx.missingAdded} change${fx.missingAdded === 1 ? '' : 's'} adding notebook lines`);
             if (fx.stancesAdded) did.push(`${fx.stancesAdded} change${fx.stancesAdded === 1 ? '' : 's'} adding his stances`);
             if (fx.refused) did.push(`${fx.refused} stance${fx.refused === 1 ? '' : 's'} it tried to drop kept for you to check`);
+            if (fx.lintFixed) did.push(`${fx.lintFixed} line${fx.lintFixed === 1 ? '' : 's'} already on the card rewritten to the rules`);
+            if (fx.beforeFixed) did.push(`${fx.beforeFixed} line${fx.beforeFixed === 1 ? '' : 's'} written before the change rewritten or removed`);
+            if (fx.beforeHeld) did.push(`${fx.beforeHeld} kept with a log line that shows ${fx.beforeHeld === 1 ? 'it still holds' : 'they still hold'}`);
             if (did.length) text += ` Fix: ${did.join(', ')}.`;
         }
         const rc = result.recheck;
@@ -1205,7 +1317,11 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const coherenceLine = !co.ran ? ''
         : co.failed ? `<div class="cu-warn">The final read of the card failed (${esc(co.failed)}), so read the card over for lines that clash.</div>`
             : `<div class="cu-muted">Final read of the card: ${co.revised || co.added ? [co.revised ? `${co.revised} change${co.revised === 1 ? '' : 's'} tidied` : '', co.added ? `${co.added} more line${co.added === 1 ? '' : 's'} fixed` : ''].filter(Boolean).join(', ') : 'holds together'}.</div>`;
-    const head = cardHead(card, tookText()) + editedNote(edited) + sweepLine + portraitLine + coherenceLine + checkLine + missingHtml + outdatedHtml;
+    const cu = result.cuts || { ran: false };
+    const cutsLine = !cu.ran ? ''
+        : cu.failed ? `<div class="cu-warn">Choosing cuts for size failed (${esc(cu.failed)}); the card is still over its warning.</div>`
+            : `<div class="cu-muted">Over its size: ${cu.cut ? `${cu.cut} line${cu.cut === 1 ? '' : 's'} cut (ticked, marked "Cut for size"), ≈${cu.before.toLocaleString()} → ≈${cu.after.toLocaleString()} tokens` : cu.candidates ? 'nothing among the candidates could go without losing a fact' : 'no line qualifies to be cut (every history beat is referred to, and nothing repeats another section)'}.</div>`;
+    const head = cardHead(card, tookText()) + editedNote(edited) + sweepLine + portraitLine + coherenceLine + cutsLine + checkLine + missingHtml + outdatedHtml;
     const real = items.filter(it => it.op.kind !== 'canon');
 
     const markDone = async () => {
@@ -1251,8 +1367,28 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         // Every stance he stated must be in the Knows list of his entry, in his words.
         const stMissing = missingStances(job.stances || [], after, personaNames);
         const stanceHead = stMissing.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>His stances not on the card yet</b> (where he stands, or a term he set; add them to the Knows list of his entry, in his words):</div>${stMissing.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>` : '';
-        const order = outOfOrder(cardAfter(content, picked), job.dates);
-        let html = `${head}${stanceHead}<div class="cu-size">${sizeLine(after)}</div>${repeatHead}`;
+        const aftR = cardAfter(content, picked);
+        const order = outOfOrder(aftR, job.dates);
+        // Every code check on the whole card as it will be saved: lines already on it are listed here (a line from
+        // the original card is listed, never rewritten); lines a change wrote get the warning on the change.
+        const lintNow = cardLint(aftR.text, { dates: job.dates });
+        const lintOp = new Map();
+        const lintCarried = [];
+        const contentLines = content.split(/\r?\n/);
+        for (const e of lintNow) {
+            const o = aftR.origin[e.index];
+            if (o && 'op' in o && o.op != null) {
+                if (e.kind === 'repeat' || e.kind === 'order') {
+                    if (!lintOp.has(o.op)) lintOp.set(o.op, []);
+                    lintOp.get(o.op).push(e.problem);
+                }
+            } else if (o && 'orig' in o) {
+                const t = contentLines[o.orig].trim();
+                lintCarried.push(`line ${o.orig + 1} (${lineLabels(content)[o.orig] || 'top'}): ${t.length > 140 ? `${t.slice(0, 140)}…` : t} — ${e.problem}${job.original && job.original.has(t) ? ' (from the original card: listed, not rewritten)' : ''}`);
+            }
+        }
+        const lintHead = lintCarried.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Lines already on the card that break a rule</b> (no ticked change fixes them):</div>${lintCarried.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>` : '';
+        let html = `${head}${stanceHead}${lintHead}<div class="cu-size">${sizeLine(after)}</div>${repeatHead}`;
         let group = null;
         items.forEach((it, i) => {
             const op = it.op;
@@ -1268,6 +1404,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             for (const r of much) warnings.push(`Much like ${r.where}: "${r.excerpt.slice(0, 160)}${r.excerpt.length > 160 ? '…' : ''}"`);
             for (const t of repeatWarnings.get(op.id) || []) if (!much.length || t.startsWith('"')) warnings.push(t);
             if (order.has(op.id)) warnings.push(order.get(op.id));
+            for (const t of lintOp.get(op.id) || []) if (!warnings.includes(t) && !(order.has(op.id) && t.startsWith('Out of date order'))) warnings.push(t);
             if (op.dropRefused) warnings.push(`The fix step tried to drop this stance (${op.dropRefused.slice(0, 200)}). A stance he states is kept: tick it if it's right.`);
             const notes = [];
             if (op.fixed && op.firstFound?.length) notes.push(`Fixed after the check (${op.firstFound.map(f => FOUND_TEXT[f.kind] || f.kind).join(', ').toLowerCase()}).`);
@@ -1276,6 +1413,9 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'dates') notes.push('Day label checked against the chat headers.');
             if (op.source === 'missing') notes.push('Added after the check found a notebook line the card didn\'t hold.');
             if (op.source === 'stance') notes.push('Added because a stance he stated wasn\'t on the card.');
+            if (op.source === 'lint') notes.push('Rewritten because the line, already on the card, broke a rule.');
+            if (op.source === 'before') notes.push(`Rewritten or removed: written before ${changeDay}, and something it rested on ended or changed.`);
+            if (op.source === 'size') notes.push(op.keptLine ? `Cut for size: the card already says it: "${op.keptLine.slice(0, 160)}"` : 'Cut for size: a history beat nothing on the card or later in the story refers to.');
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
             if (op.source === 'history') notes.push('Offered because the entry for the player character is over its size.');
