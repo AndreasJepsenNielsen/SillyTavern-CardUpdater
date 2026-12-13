@@ -1757,3 +1757,81 @@ test('0.12.1: where a run starts', () => {
     assert.equal(U.readStart({ choice: 'message', pick: 8, chatLength: 8 }).from, null);
     assert.equal(U.readStart({ choice: 'message', pick: null, chatLength: 8 }).from, null);
 });
+
+// ---------------------------------------------------------------- 0.12.2
+
+test('0.12.2: his stances are logged in his words, must reach Knows, and are never dropped', () => {
+    assert.ok(U.logSystemPrompt('Jules', 'Sam').includes('write it as its own line starting "Stance:", with his words in quotes exactly as he said them'));
+    assert.ok(U.systemPrompt('Sam').includes('A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes'));
+    const fx = U.fixSystemPrompt('Sam');
+    assert.ok(fx.includes('A Knows item about where Sam stands or a term he set is never dropped') && fx.includes('<change stance="1,2" type="add" after="80">'));
+    const fu = U.fixUserPrompt({ card: 'C', title: 'J', sections: [], log: [], ops: [], problems: [], stale: [], stances: ['- Day 39 - Tuesday 24 June: Stance: "That Tuesday might still cost you me." (#812)'] });
+    assert.ok(fu.includes("STANCES THE CARD DOESN'T HOLD YET") && fu.includes('1. - Day 39') && fu.includes('and the missing stances'));
+    assert.deepEqual(U.parseOps('<change stance="1,2" type="add" after="9"><new>  - "x y z" (him, Day 39)</new></change>').ops[0].stance, [1, 2]);
+    const log = ['- Day 39 - Tuesday 24 June: Stance: "That Tuesday might still cost you me." (#812)', '- Day 39 - Tuesday 24 June: she texts Ellis. (#813)', '- Day 39 - Tuesday 24 June: Stance: "Every time you say you love me I will think of you with him." (#815)'];
+    const st = U.stanceLines(log);
+    assert.equal(st.length, 2);
+    const card = 'JULES\n\nRELATIONSHIPS\nSAM\n- Now: together.\n- Knows:\n  - "That Tuesday might still cost you me." (him, Day 39 - Tuesday 24 June)\n\nAPPEARANCE\n- Tall.';
+    assert.deepEqual(U.missingStances(st, card, ['Sam']), [st[1]]);
+    assert.deepEqual(U.missingStances(st, 'JULES\n\nRELATIONSHIPS\nSAM\n- Now: x.', []), st, 'no entry found: both missing');
+    assert.ok(U.isStanceItem({ list: 'knows', result: ['  - "That Tuesday might still cost you me." (him, Day 39)'], sourceText: '' }, st));
+    assert.ok(U.isStanceItem({ list: 'knows', result: ['  - x'], sourceText: '- Day 39: Stance: "a b c" (#1)' }, st));
+    assert.ok(!U.isStanceItem({ list: 'shared history', result: ['  - "That Tuesday might still cost you me."'] }, st));
+});
+
+test('0.12.2: texts in framed phone inserts reach the story; the framed state block does not', () => {
+    const mes = 'She looks at her phone.\n<!-- GFX_START --><div class="phone"><style>.x{color:red}</style><div><b>Jules</b> 9:41 PM</div><div>I told him it\'s over.</div></div><!-- GFX_END -->\n<!-- GFX_START --><internal_states><details><summary>🧠 INTERNAL THOUGHTS</summary>- Jules: maybe never.</details></internal_states><!-- GFX_END -->\n<!-- GFX_START --><details><summary>💞 BONDS</summary>- Jules | BOND 4</details><!-- GFX_END -->';
+    const t = U.tagless(U.storyProse(mes));
+    assert.ok(t.includes("I told him it's over.") && t.includes('She looks at her phone.'), t);
+    assert.ok(!/maybe never|BOND 4|color:red/.test(t), t);
+    const items = U.storyItems([{ name: 'Narrator', mes }], null, { userName: 'Sam' }).items;
+    assert.ok(items[0].text.includes("I told him it's over."));
+});
+
+test('0.12.2: when something ended, the sweep answers each line that may rest on it', () => {
+    const card = ['JULES — Lead character', '', 'CANON POINT', 'Written, updated with the story up to Day 34 - Thursday 19 June.', '', 'IDENTITY', '- Kept by Ellis in the penthouse.', '', 'GOALS', '- Paint for a show.', '', 'CONTRADICTIONS', '- Wants to be chosen out loud; lives as a secret.', '', 'RELATIONSHIPS', 'ELLIS', '- Now: pays for everything.', '- Shared history:', '  - Day 9 - Sunday 25 May: dinner.', '', 'RUE', '- Wants: her away from her and from the arrangement.', '- Knows:', '  - x (her, Day 3 - Monday 19 May).', '', 'APPEARANCE', '- Tall, and the arrangement shows in her clothes.'].join('\n');
+    const t = U.linesToTest(card, { now: ['- She ended the arrangement with Ellis on Day 39.'] });
+    const at = n => t.find(x => x.index === n - 1);
+    assert.ok(at(7)?.named, 'names Ellis');
+    assert.ok(at(13) && !at(13).named, 'CONTRADICTIONS is always tested');
+    assert.ok(at(17)?.named, "a line in Ellis's own entry");
+    assert.ok(at(22)?.named, '"the arrangement"');
+    assert.ok(at(27)?.named, 'a named line in any section');
+    assert.ok(!at(19) && !at(24), 'lists are left out');
+    assert.deepEqual(U.linesToTest(card, { now: ['- Lives with Sam.'] }), [], 'nothing ended: nothing to test');
+    assert.ok(!U.linesToTest(card, { now: ['- She ended it with Ellis.'], skip: new Set([6]) }).some(x => x.index === 6), 'skipped lines stay out');
+    assert.deepEqual([...U.parseHolds('<holds line="10">she still paints</holds>').entries()], [[10, 'she still paints']]);
+    const up = U.sweepUserPrompt({ card: 'C', title: 'J', sections: [], now: [], log: [], ops: [], toTest: [at(13)] });
+    assert.ok(up.includes('LINES TO TEST') && up.includes('line 13 (CONTRADICTIONS): - Wants to be chosen out loud; lives as a secret.') && up.includes('a <change> or a <holds> for every line under LINES TO TEST'));
+    assert.ok(U.sweepSystemPrompt('Sam').includes('<holds line="N">the words in WHAT IS TRUE NOW or the log that keep it true</holds>'));
+});
+
+test('0.12.2: one event once per section', () => {
+    const ops = [
+        { id: 1, type: 'edit', label: 'IDENTITY', index: 5, oldLine: '- Kept by Ellis.', result: ['- Ended it with Ellis on Day 39.'] },
+        { id: 2, type: 'add', label: 'IDENTITY', index: 5, oldLine: '- Kept by Ellis.', result: ['- On Day 39 she ended the arrangement.'] },
+        { id: 3, type: 'add', label: 'RELATIONSHIPS / ELLIS', list: 'shared history', index: 20, result: ['  - Day 39 - Tuesday 24 June: she ended it.'] },
+        { id: 4, type: 'edit', label: 'GOALS', index: 9, oldLine: '- Paint.', result: ['- Paint, since Day 39 without him.'] },
+    ];
+    const r = U.retellings(ops, ['Jules']);
+    assert.match(r.get(2) || '', /Says the Day 39 event twice in IDENTITY/);
+    assert.ok(!r.has(1) && !r.has(4) && !r.has(3), JSON.stringify([...r]));
+});
+
+test('0.12.2: new lines after the same line go in date order', () => {
+    const content = 'X\n- Shared history:\n  - Day 33 - Wednesday 18 June: a.\nEND';
+    const ops = [
+        { id: 1, type: 'add', index: 2, result: ['  - Day 35 - Friday 20 June: c.'] },
+        { id: 2, type: 'add', index: 2, result: ['  - Day 36 - Saturday 21 June: d.'] },
+        { id: 3, type: 'add', index: 2, result: ['  - Day 34 - Thursday 19 June: b.'] },
+    ];
+    assert.equal(U.applyOps(content, ops), 'X\n- Shared history:\n  - Day 33 - Wednesday 18 June: a.\n  - Day 34 - Thursday 19 June: b.\n  - Day 35 - Friday 20 June: c.\n  - Day 36 - Saturday 21 June: d.\nEND');
+    const after = U.cardAfter(content, ops);
+    assert.equal(after.text, U.applyOps(content, ops));
+    assert.equal(U.outOfOrder(after).size, 0);
+    // A new line put after a later old line is still out of order: warned, not moved.
+    const late = 'X\n- Shared history:\n  - Day 36 - Saturday 21 June: d.\n  - Day 37 - Sunday 22 June: e.\nEND';
+    const bad = U.cardAfter(late, [{ id: 9, type: 'add', index: 3, result: ['  - Day 34 - Thursday 19 June: b.'] }]);
+    assert.match(U.outOfOrder(bad).get(9) || '', /Out of date order: Day 34 comes after Day 37/);
+    assert.deepEqual(U.orderAdds([{ result: ['- undated'] }, { result: ['- Day 5: x'] }, { result: ['- Day 2: y'] }]).map(o => o.result[0]), ['- undated', '- Day 2: y', '- Day 5: x']);
+});

@@ -266,6 +266,19 @@ export function storyDateFrom(chat, upTo = Infinity) {
     return '';
 }
 
+/**
+ * The story text of a message: without the state block, thinking or styles, but with the text of the phone, paper
+ * and TV inserts the preset frames between GFX markers (a framed text is part of the story). A frame that holds the
+ * state block (its <details> sections) goes.
+ */
+export function storyProse(mes) {
+    return String(mes ?? '')
+        .replace(/<internal_states>[\s\S]*?<\/internal_states>/gi, ' ')
+        .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, ' ')
+        .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<!--\s*GFX_START\s*-->([\s\S]*?)<!--\s*GFX_END\s*-->/gi, (m, inner) => (/<details\b|<summary\b/i.test(inner) ? ' ' : `\n${inner}\n`));
+}
+
 export function tagless(text) {
     return String(text ?? '')
         .replace(/<summary>([\s\S]*?)<\/summary>/gi, '\n## $1\n')
@@ -294,7 +307,7 @@ export function storyItems(chat, store, { userName = 'User', since = null, first
     const msgItem = (i) => {
         const m = msgs[i];
         if (!m || (m.is_system && !m?.extra?.sc_ghosted)) return null;
-        const text = tagless(cleanProse(m.mes));
+        const text = tagless(storyProse(m.mes));
         if (!text) return null;
         const who = m.is_user ? userName : (m.name || 'Narrator');
         return { kind: 'message', from: i, to: i, text: `[#${i}] ${who}: ${text}`, isUser: !!m.is_user, presence: physicsText(stateBlock(m.mes)) };
@@ -456,6 +469,7 @@ The date only, without the clock time.
 Plain words, events not interpretation. Keep each line short.
 - End every line with the numbers of the messages it comes from, as the story part gives them ("(#412)", "(#412, #415)"). A line taken from a summary, which has no numbers, ends "(summary)".
 - Words someone said go in quotes exactly as the message has them, never reworded inside the quotes. What ${u} said is logged as his words, in quotes, not as what they mean. An order or a remark about the conversation ("leave her out of this") is not a fact about the person it names.
+- When ${u} says where he stands with ${name} or sets a term (what he will or won't do, what he is or isn't jealous of, his rules for the two of them), write it as its own line starting "Stance:", with his words in quotes exactly as he said them.
 - Log what was said and done. A guess or a suspicion is logged as the character's own ("she wonders what he saw"), never as what happened; a joke is logged as a joke, with who said it.
 - A plan or an arrangement for later is logged as a plan ("set dinner for Tuesday 3 June"), never as if it happened. Only a later scene that shows it happen gets its own line.
 - Several messages sent in one go are one text: one line per occasion, not per bubble.
@@ -517,6 +531,39 @@ export function checkLogLines(lines, items) {
         if (quotesIn(body).some(q => !findLoose(all, q))) out += ' [quote not found]';
         return out;
     });
+}
+
+const STANCE_RE = /^\s*-\s*(?:[^:\n]{0,80}:\s*)?Stance:\s*/i;
+
+/** The "Stance:" lines of a log: where the player character said he stands, or a term he set, in his words. */
+export function stanceLines(log) {
+    return (log || []).filter(l => STANCE_RE.test(l));
+}
+
+/**
+ * The stance lines the card doesn't hold: none of their quoted words are in the entry for the player character
+ * (a line without quotes: no line of the entry has most of its words).
+ */
+export function missingStances(stances, cardText, personaNames = []) {
+    const lines = String(cardText ?? '').split(/\r?\n/);
+    const entry = [...personaEntryLines(cardText, personaNames)].map(i => lines[i]);
+    const text = entry.join('\n');
+    return (stances || []).filter((st) => {
+        const body = String(st).replace(STANCE_RE, '');
+        const qs = quotesIn(body);
+        if (qs.length) return !qs.some(q => findLoose(text, q));
+        const w = sigWords(body.replace(/\s*\((?:#\d+[^)]*|summary)\)\s*$/, ''));
+        if (!w.size) return false;
+        return !entry.some(l => overlap(w, sigWords(l)) / w.size >= 0.6);
+    });
+}
+
+/** Whether a change writes a Knows item that holds a stance from the log (its source quotes a "Stance:" line, or it quotes his words from one). */
+export function isStanceItem(op, stances = []) {
+    if (op?.list !== 'knows' || !Array.isArray(op.result)) return false;
+    if (/\bStance:/i.test(String(op.sourceText ?? ''))) return true;
+    const qs = quotesIn(op.result.join('\n'));
+    return qs.some(q => (stances || []).some(st => findLoose(st, q)));
 }
 
 // ---------------------------------------------------------------- step 2: the card update
@@ -641,7 +688,7 @@ HOW TO WRITE A CHANGE
 - KNOWLEDGE lines use: "Knows X. Learned it from Y on [date]." / "Believes Z. Z is false." / "Suspects W, no confirmation."
 - RELATIONSHIPS: one entry per person, as things stand now. If two people have stopped speaking or got together, the entry's Now line says what the character does now.
 - Now, Wants, Hides and Speech lines say how things stand today, in two to five plain sentences. To change one, rewrite the whole line from how the newest scene ended: never add a clause to the end, never chain dates ("since Day 6 …; since Day 7 …"). What happened, and when, goes in Shared history.
-- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue.
+- In the entry for ${u}, keep a Knows list of what this character has learned about ${u}: his past, family, habits, plans, what he told them about other people, and where he stands with them and the terms he set (what he will and won't do, what he is or isn't jealous of, his rules for the two of them), each with its date, even when said in passing. A stance stays until he takes it back on screen. Knows holds only what this character learned about ${u}; what they told ${u} about themselves is Shared history, or nowhere. One short item each, with who told them when it wasn't ${u}. Add what was learned in the days the log covers; remove an item only when the story has made it untrue. A stance or term he states (every "Stance:" log line) goes in Knows with his words in quotes, as an item like: "his words" (him, [date]).
 - A list in a relationship entry (Knows, Shared history) has its label once, as a heading line, and its items under it as plain lines indented like the Shared history lines ("  - his mother killed herself."). When the entry has no Knows section yet, create the heading line "- Knows:" the first time, with each item under it. Never repeat the label on every line. New items go after the last line of that block, all in one change.
 - NOTEBOOK lines (when given) are the game's record of what people saw, heard, found out, know and told. The game deletes them once the card is updated, so every line that names this character as telling, being told, seeing, overhearing, finding out or knowing something, and that the card doesn't hold yet, becomes a change:
   - what ${u} told them: the Knows list of their entry for ${u}; where ${u} stands with them and the terms he set: the Knows list;
@@ -734,14 +781,15 @@ WHAT TO RETURN
 For each change the checker flagged, return one of these:
 - a corrected version, with op set to the change's number. It may change a different line or be a different kind of change (for example an edit of the line that already covers the event instead of a new line):
 ${CHANGE_FORMAT.replace(/<change type/g, '<change op="3" type')}
-- <drop op="3"><reason>why it goes</reason></drop> when the change shouldn't be made at all (it repeats the card, it isn't in the log, it is a passing state).
+- <drop op="3"><reason>why it goes</reason></drop> when the change shouldn't be made at all (it repeats the card, it isn't in the log, it is a passing state). A Knows item about where ${u} stands or a term he set is never dropped: fix what the checker found by quoting his words from the log.
 - <keep op="3"><reason>why the checker is wrong, quoting the log</reason></keep> when the checker is wrong and the change is right as it is.
 For the notebook lines the checker found missing: put them on the card in the places the NOTEBOOK rule above gives them. All the items that go in the same block are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that block, with missing set to all their numbers (<change missing="1,3,4" type="add" after="80">). When the entry for ${u} has no Knows section yet, that change starts with the heading line "- Knows:".
+For each stance under STANCES THE CARD DOESN'T HOLD YET: add it to the Knows list of the entry for ${u}, his words in quotes, with its date. All of them are one change: one <change> without op, its <new> holding every item as a plain line, placed after the last line of that Knows list, with stance set to all their numbers (<change stance="1,2" type="add" after="80">). A stance is never left out.
 For each stale line the checker listed: a change without op that makes the line true again, with stale set to the line's number (<change stale="19" type="edit" line="19">), keeping every part of the line that still holds. Changes outside SECTIONS YOU MAY UPDATE are reviewed by hand. If the checker was wrong about the line, return nothing for it.
 Fix only what the checker found. The changes it didn't flag are kept as they are, so don't repeat them and don't add what they already add.`;
 }
 
-export function fixUserPrompt({ card, title, sections, log, trackers, storyDate, ops, problems, stale, tokens = 0, limit = 0, days = '', missing = [], notebook = [] }) {
+export function fixUserPrompt({ card, title, sections, log, trackers, storyDate, ops, problems, stale, tokens = 0, limit = 0, days = '', missing = [], notebook = [], stances = [] }) {
     const parts = [];
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
     if (tokens) parts.push(sizeNote(tokens, limit));
@@ -757,7 +805,8 @@ export function fixUserPrompt({ card, title, sections, log, trackers, storyDate,
     if (found.length) parts.push(`WHAT THE CHECKER FOUND IN YOUR CHANGES:\n${found.join('\n')}`);
     if (stale.length) parts.push(`STALE LINES THE CHECKER FOUND (the log shows they are no longer true):\n${stale.map(x => `line ${x.line} (${x.label}): ${x.text}`).join('\n')}`);
     if (missing.length) parts.push(`NOTEBOOK LINES THE CARD DOESN'T HOLD YET (the game deletes them after this update):\n${missing.map((m, k) => `${k + 1}. ${m}`).join('\n')}`);
-    parts.push('Fix the flagged changes, the stale lines and the missing notebook lines. Return only <change>, <drop> and <keep> blocks.');
+    if (stances.length) parts.push(`STANCES THE CARD DOESN'T HOLD YET (where he stands, or a term he set, in his words):\n${stances.map((m, k) => `${k + 1}. ${m}`).join('\n')}`);
+    parts.push(`Fix the flagged changes, the stale lines, the missing notebook lines${stances.length ? ' and the missing stances' : ''}. Return only <change>, <drop> and <keep> blocks.`);
     return parts.join('\n\n');
 }
 
@@ -1150,10 +1199,13 @@ ${updateRules(u, { portrait })}
 WHAT TO RETURN
 One block per line that is no longer true, in this form:
 ${CHANGE_FORMAT}
-In the source, quote the log lines, or the line of WHAT IS TRUE NOW, that the old line contradicts. If every line is still true, return only <none/>.`;
+In the source, quote the log lines, or the line of WHAT IS TRUE NOW, that the old line contradicts.
+When LINES TO TEST are given, answer every one of them: a <change> for it, or
+<holds line="N">the words in WHAT IS TRUE NOW or the log that keep it true</holds>
+A line that rests on something that ended (a secret kept because of it, a wish to get away from it, a contradiction built on it) is no longer true. If every line is still true and no LINES TO TEST are given, return only <none/>.`;
 }
 
-export function sweepUserPrompt({ card, title, sections, now, log, trackers, storyDate, ops, tokens = 0, limit = 0, days = '', notebook = [] }) {
+export function sweepUserPrompt({ card, title, sections, now, log, trackers, storyDate, ops, tokens = 0, limit = 0, days = '', notebook = [], toTest = [] }) {
     const parts = [];
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
     if (tokens) parts.push(sizeNote(tokens, limit));
@@ -1165,8 +1217,71 @@ export function sweepUserPrompt({ card, title, sections, now, log, trackers, sto
     if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
     if (days) parts.push(days);
     parts.push(`CHANGES ALREADY PLANNED:\n${ops.length ? ops.map(describeOp).join('\n\n') : '(none)'}`);
-    parts.push(`Go through every line of the card for ${title} and return a <change> for each line that is no longer true, or <none/>.`);
+    if (toTest.length) parts.push(`LINES TO TEST (something these lines may rest on ended or changed; answer every one with a <change> or a <holds>):\n${toTest.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()}`).join('\n')}`);
+    parts.push(`Go through every line of the card for ${title} and return a <change> for each line that is no longer true${toTest.length ? ', and a <change> or a <holds> for every line under LINES TO TEST' : ', or <none/>'}.`);
     return parts.join('\n\n');
+}
+
+const CHANGE_WORD_RE = /\b(?:ended|ends|ending|left|leaves|moved out|moves out|moved in|moves in|broke up|broke it off|breaks up|split up|quit|quits|no longer|is over|was over|stopped|dropped|cut off)\b/i;
+const THING_STOP = new Set(['same', 'other', 'first', 'last', 'next', 'night', 'morning', 'evening', 'afternoon', 'whole', 'story', 'card', 'rest', 'time', 'thing', 'things', 'truth', 'word', 'words', 'door', 'room', 'phone', 'text', 'texts', 'message', 'answer', 'question', 'point']);
+const TEST_KINDS = new Set(['goals', 'secrets', 'contradictions', 'fears', 'standing', 'ordinary']);
+
+/**
+ * The lines the sweep must answer one by one when something ended or changed (in WHAT IS TRUE NOW or a planned
+ * change): lines that name the person or thing involved (a RELATIONSHIPS entry's name, or "the X"), every line of
+ * GOALS, SECRETS, CONTRADICTIONS, FEARS, STANDING and ORDINARY DAY, and the Now, Wants and Hides lines of the
+ * relationship entries. Never the Shared history and Knows lists, headings, CANON POINT, or lines in `skip`.
+ * @returns {{index: number, label: string, text: string, named: boolean}[]}
+ */
+export function linesToTest(content, { now = [], ops = [], skip = null } = {}) {
+    const lines = String(content ?? '').split(/\r?\n/);
+    const changed = [...(now || []), ...(ops || []).filter(o => !o.invalid && o.type !== 'remove').flatMap(o => o.result || [])].filter(t => CHANGE_WORD_RE.test(t));
+    if (!changed.length) return [];
+    const ranges = sectionRanges(content);
+    const kindAt = new Array(lines.length).fill('');
+    for (const r of ranges) for (let i = r.start; i < r.end; i++) kindAt[i] = r.kind;
+    const rel = ranges.find(r => r.kind === 'relationships');
+    // People: the first word of each RELATIONSHIPS entry's name (headings are in capitals; the text is not).
+    const terms = [];
+    if (rel) {
+        for (let i = rel.start + 1; i < rel.end; i++) {
+            const h = headingInfo(lines[i]);
+            const first = h ? String(h.core).split(/[\s(,]+/)[0] : '';
+            if (!first || first.length < 2) continue;
+            const re = new RegExp(`(^|[^\\p{L}])${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu');
+            if (changed.some(t => re.test(t))) terms.push(re);
+        }
+    }
+    // Things: "the arrangement", "the penthouse".
+    const things = new Set();
+    for (const t of changed) {
+        for (const m of t.matchAll(/\bthe ([a-z][a-z-]{4,})\b/g)) if (!THING_STOP.has(m[1])) things.add(m[1]);
+    }
+    for (const w of things) terms.push(new RegExp(`\\b${w}\\b`, 'i'));
+    const of = listBlocks(lines);
+    const labels = lineLabels(content);
+    const out = [];
+    lines.forEach((l, i) => {
+        if (!l.trim() || headingInfo(l) || (skip && skip.has(i))) return;
+        const kind = kindAt[i];
+        if (!kind || kind === 'canon' || kind === 'preamble') return;
+        if (of[i] >= 0) return; // a Knows or Shared history list, or its heading
+        if (kind === 'speech' && SAMPLE_LINE_RE.test(l)) return;
+        const named = terms.some(re => re.test(l) || re.test(String(labels[i]).split(' / ')[1] || ''));
+        const field = kind === 'relationships' && ['now', 'wants', 'hides'].includes(fieldLabel(l));
+        if (named || TEST_KINDS.has(kind) || field) out.push({ index: i, label: labels[i], text: l, named });
+    });
+    return out;
+}
+
+/** The sweep's answers for lines that still hold: line number (1-based) -> the words it quoted. */
+export function parseHolds(reply) {
+    const out = new Map();
+    for (const m of stripThinking(reply).matchAll(/<holds\b([^>]*)>([\s\S]*?)<\/holds>/gi)) {
+        const line = num(attrs(m[1]).line);
+        if (line !== null) out.set(line, m[2].trim());
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- how they are with the player character, rewritten whole
@@ -1228,7 +1343,7 @@ export function sceneText(chat, names, { from = 0, userName = 'User', maxChars =
     for (let i = Math.max(0, from || 0); i < msgs.length; i++) {
         const m = msgs[i];
         if (!m || (m.is_system && !m?.extra?.sc_ghosted)) continue;
-        const text = tagless(cleanProse(m.mes));
+        const text = tagless(storyProse(m.mes));
         if (!text) continue;
         const who = m.is_user ? userName : (m.name || 'Narrator');
         items.push({ kind: 'message', from: i, to: i, text: `[#${i}] ${who}: ${text}`, isUser: !!m.is_user, presence: physicsText(stateBlock(m.mes)) });
@@ -1346,7 +1461,7 @@ export function cardAfter(content, ops) {
             text.push(l);
             origin.push({ orig: i });
         }
-        for (const a of after.get(i) || []) a.result.forEach((x, k) => { text.push(x); origin.push({ op: a.id, k }); });
+        for (const a of orderAdds(after.get(i) || [])) a.result.forEach((x, k) => { text.push(x); origin.push({ op: a.id, k }); });
     });
     return { text: text.join('\n'), origin };
 }
@@ -1677,7 +1792,7 @@ export function parseOps(reply) {
         if (type === 'edit' && find === null && !textNew.trim()) type = 'remove';
         if (type === 'edit' && find !== null && !find) continue;
         if (type === 'add' && !textNew.trim()) continue;
-        ops.push({ type, line, find: type === 'edit' ? find : null, text: type === 'remove' ? '' : textNew, reason: (inner(body, 'reason') || '').trim(), sourceText: (inner(body, 'source') || '').trim(), ref: num(a.op), stale: num(a.stale), missing: numList(a.missing) });
+        ops.push({ type, line, find: type === 'edit' ? find : null, text: type === 'remove' ? '' : textNew, reason: (inner(body, 'reason') || '').trim(), sourceText: (inner(body, 'source') || '').trim(), ref: num(a.op), stale: num(a.stale), missing: numList(a.missing), stance: numList(a.stance) });
     }
     const tagged = (tag) => [...text.matchAll(new RegExp(`<${tag}\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`, 'gi'))]
         .map(m => ({ ref: num(attrs(m[1]).op), reason: ((m[2] && inner(m[2], 'reason')) ?? m[2] ?? '').trim() }))
@@ -2058,6 +2173,59 @@ export function groupListItems(content, ops, dates = null) {
     return ops;
 }
 
+/**
+ * New lines added after the same line, in date order: the steps write them at different times (update, sweep, fix,
+ * final read), so the order they come in is not the story's. Undated ones keep their places.
+ */
+export function orderAdds(list) {
+    const keyOf = op => dateKey((op.result || []).find(l => l.trim()) || '', null);
+    const slots = [];
+    list.forEach((op, k) => {
+        const key = keyOf(op);
+        if (key && (key.day !== null || key.cal !== null)) slots.push(k);
+    });
+    if (slots.length < 2) return list;
+    const dated = slots.map(k => list[k]).sort((a, b) => compareKeys(keyOf(a), keyOf(b)));
+    const out = list.slice();
+    slots.forEach((k, n) => { out[k] = dated[n]; });
+    return out;
+}
+
+/**
+ * New lines of a dated list (a run of dated lines at one indent) that sit after a line with a later date, in the
+ * card after the changes.
+ * @param {{text: string, origin: object[]}} after from cardAfter
+ * @returns {Map<number, string>} op id -> the warning
+ */
+export function outOfOrder(after, dates = null) {
+    const lines = String(after?.text ?? '').split('\n');
+    const out = new Map();
+    const indent = l => l.match(/^\s*/)[0].length;
+    let run = [];
+    const flush = () => {
+        let latest = null;
+        for (const n of run) {
+            const key = dateKey(lines[n], dates);
+            if (!key || (key.day === null && key.cal === null)) continue;
+            const o = after.origin?.[n];
+            if (latest && compareKeys(key, latest.key) < 0 && o && 'op' in o && o.op != null && !out.has(o.op)) {
+                const label = s => (s.match(/\bDay\s+\d+\b/) || s.match(new RegExp(`(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS})`)) || [''])[0];
+                out.set(o.op, `Out of date order: ${label(lines[n]) || 'this line'} comes after ${label(lines[latest.n]) || 'a later date'}.`);
+            }
+            if (!latest || compareKeys(key, latest.key) >= 0) latest = { key, n };
+        }
+        run = [];
+    };
+    lines.forEach((l, n) => {
+        const dated = l.trim() && dateKey(l, dates) !== null;
+        if (dated && run.length && indent(lines[run[run.length - 1]]) !== indent(l)) flush();
+        if (dated) run.push(n);
+        else flush();
+    });
+    flush();
+    return out;
+}
+
 /** The card with the given changes made. Lines are found by their place in the card as it was, so order doesn't matter. */
 export function applyOps(content, ops) {
     const lines = String(content ?? '').split(/\r?\n/);
@@ -2065,18 +2233,17 @@ export function applyOps(content, ops) {
     const after = new Map();
     for (const op of ops) {
         if (op.invalid || !Number.isInteger(op.index)) continue;
-        const result = (op.result || []).map(l => stripNewMarks(l));
         if (op.type === 'add') {
             if (!after.has(op.index)) after.set(op.index, []);
-            after.get(op.index).push(...result);
+            after.get(op.index).push(op);
         } else if (!replace.has(op.index)) {
-            replace.set(op.index, op.type === 'remove' ? [] : result);
+            replace.set(op.index, op.type === 'remove' ? [] : (op.result || []).map(l => stripNewMarks(l)));
         }
     }
     const out = [];
     lines.forEach((l, i) => {
         out.push(...(replace.has(i) ? replace.get(i) : [l]));
-        if (after.has(i)) out.push(...after.get(i));
+        if (after.has(i)) for (const a of orderAdds(after.get(i))) out.push(...(a.result || []).map(x => stripNewMarks(x)));
     });
     return out.join('\n');
 }
@@ -2436,7 +2603,7 @@ export function sizeWarnings(text, { tier = 'lead', limit = 0, personaNames = []
 // ---------------------------------------------------------------- sources and line checks (0.12.0)
 
 /** Changes that must quote what they rest on. */
-const NEEDS_SOURCE = new Set(['update', 'sweep', 'portrait', 'stale', 'missing']);
+const NEEDS_SOURCE = new Set(['update', 'sweep', 'portrait', 'stale', 'missing', 'stance']);
 
 /** A behaviour line: how the character acts or talks, which one scene doesn't make. */
 function isBehaviourLine(op) {
@@ -2462,7 +2629,7 @@ function sourceDays(sourceText, chat) {
 }
 
 function messageText(m) {
-    return tagless(cleanProse(m?.mes ?? ''));
+    return tagless(storyProse(m?.mes ?? ''));
 }
 
 /**
@@ -2579,6 +2746,23 @@ export function retellings(ops, ignoreNames = []) {
                 const others = places.filter(p => p !== place(o));
                 out.set(o.id, `Retells the ${day ? `Day ${day}` : 'newest'} event, also in ${others.join(', ')}. Say it once in Shared history, and in at most one behaviour line.`);
             }
+        }
+    }
+    // One event once per section: two changed lines of one section or entry (not its lists) with the same new day.
+    const seen = new Map(); // `${label}|${day}` -> op
+    const byLine = live.filter(o => o.list !== 'shared history' && o.list !== 'knows' && o.source !== 'dates' && Number.isInteger(o.index))
+        .sort((a, b) => a.index - b.index || a.id - b.id);
+    for (const o of byLine) {
+        const text = o.result.join(' ');
+        const old = o.type === 'edit' ? String(o.oldLine ?? '') : '';
+        const days = [...new Set([...text.matchAll(/\bDay\s+(\d+)\b/g)].map(m => m[1]))].filter(d => !new RegExp(`\\bDay\\s+${d}\\b`).test(old));
+        for (const d of days) {
+            const k = `${o.label}|${d}`;
+            if (!seen.has(k)) {
+                seen.set(k, o);
+                continue;
+            }
+            if (!out.has(o.id)) out.set(o.id, `Says the Day ${d} event twice in ${String(o.label || 'this section')}; once is enough.`);
         }
     }
     return out;

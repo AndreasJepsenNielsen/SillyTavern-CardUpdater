@@ -15,12 +15,13 @@ import {
     newCardCheckUserPrompt, parseCardCheck, newCardFixUserPrompt, parseNewCard, newCardWarnings,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
+    stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
 } from './updater.js';
 import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.12.1'; // keep in step with manifest.json
+const VERSION = '0.12.2'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -693,6 +694,8 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         limit: tier.limit,
         tier, original,
     };
+    // Where he stands, or a term he set, in his words: every one must end up in the Knows list of his entry.
+    job.stances = stanceLines(job.log);
     const progress = what => ({ contentChars, reasoningChars }) => status.text(`${card.title} (${counter}): ${what}… ${elapsed()} · thinking ${reasoningChars.toLocaleString()} chars · writing ${contentChars.toLocaleString()} chars`);
     status.text(`${card.title} (${counter}): updating the card from ${job.log.length} log lines…`);
     let reply;
@@ -722,11 +725,13 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     let sweep = { ran: false };
     if (s.sweepDrafts && (ops.length || parsed.now.length)) {
         status.text(`${card.title} (${counter}): looking for lines that are no longer true…`);
+        // When something ended or changed, the lines that may rest on it are answered one by one.
+        const toTest = linesToTest(content, { now: parsed.now, ops: ops.filter(o => !o.invalid), skip: portraitOn ? targetIdx : null });
         try {
             const sweepReply = await sendWithRetry(s, sweepSystemPrompt(c.name1, { portrait: portraitOn }), sweepUserPrompt({
                 card: job.numbered, title: card.title, sections: job.sections, now: parsed.now, log: job.log,
                 trackers: job.trackers, storyDate: job.storyDate, ops: ops.filter(o => !o.invalid),
-                tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook,
+                tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest,
             }), {
                 signal,
                 reasoning: s.updateThinking,
@@ -738,7 +743,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
             const found = parseOps(sweepReply);
             const first = ops.length;
             ops = resolveOps(content, [...ops, ...found.ops.map((o, k) => ({ ...o, id: first + k + 1, source: 'sweep' }))], ranges, { dates });
-            sweep = { ran: true, changes: found.ops.length };
+            sweep = { ran: true, changes: found.ops.length, toTest, holds: parseHolds(sweepReply) };
         } catch (err) {
             if (signal?.aborted) {
                 block.html(`${cardHead(card, elapsed())}<div class="cu-warn">Cancelled.</div>`);
@@ -891,10 +896,13 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
 async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed, progress }) {
     const c = ctx();
     const title = job.card.title;
-    const out = { ops: firstOps, dropped: [], stale: [], missing: [], missingLeft: [], general: [], check: { ran: false }, fix: { ran: false }, recheck: { ran: false }, conflicts: [], raws: [] };
+    const out = { ops: firstOps, dropped: [], stale: [], missing: [], missingLeft: [], stances: [], general: [], check: { ran: false }, fix: { ran: false }, recheck: { ran: false }, conflicts: [], raws: [] };
     // The rewrite of how they are with the player character comes from the scenes, not the log, so the log check skips it.
     const live = firstOps.filter(op => !op.invalid && op.source !== 'dates' && op.source !== 'portrait');
-    if (!s.checkDrafts || (!live.length && !job.notebook.length)) return out;
+    // Stances from the log that no change puts on the card (checked in code, so it holds even when the check misses it).
+    const personaNamesC = nameVariants(c.name1 || '');
+    out.stances = missingStances(job.stances || [], cardAfter(job.content, firstOps.filter(o => !o.invalid)).text, personaNamesC);
+    if (!s.checkDrafts || (!live.length && !job.notebook.length && !out.stances.length)) return out;
     const say = what => status?.text(`${title} (${counter}): ${what}… ${elapsed()}`);
 
     say('checking the changes');
@@ -946,16 +954,16 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const flagged = [...live.filter(op => op.found?.length || op.codeProblems?.length), ...broken];
     const fixable = out.stale.filter(x => x.editable);
     out.missingLeft = out.missing.slice();
-    if (!s.fixDrafts || (!flagged.length && !fixable.length && !out.missing.length)) return out;
+    if (!s.fixDrafts || (!flagged.length && !fixable.length && !out.missing.length && !out.stances.length)) return out;
 
-    say(`fixing ${[flagged.length ? `${flagged.length} change${flagged.length === 1 ? '' : 's'}` : '', fixable.length ? `${fixable.length} stale line${fixable.length === 1 ? '' : 's'}` : '', out.missing.length ? `${out.missing.length} missing notebook line${out.missing.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`);
+    say(`fixing ${[flagged.length ? `${flagged.length} change${flagged.length === 1 ? '' : 's'}` : '', fixable.length ? `${fixable.length} stale line${fixable.length === 1 ? '' : 's'}` : '', out.missing.length ? `${out.missing.length} missing notebook line${out.missing.length === 1 ? '' : 's'}` : '', out.stances.length ? `${out.stances.length} missing stance${out.stances.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`);
     let fixReply;
     try {
         fixReply = await sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
             card: job.numbered, title, sections: job.sections, log: job.log, trackers: job.trackers, storyDate: job.storyDate,
             ops: [...live, ...broken].sort((a, b) => a.id - b.id),
             problems: flagged.flatMap(op => [...(op.found || []).map(f => ({ id: op.id, ...f })), ...(op.codeProblems || []).map(t => ({ id: op.id, kind: 'rule', text: t }))]),
-            stale: fixable, missing: out.missing, notebook: job.notebook,
+            stale: fixable, missing: out.missing, notebook: job.notebook, stances: out.stances,
             tokens: job.tokens, limit: job.limit, days: job.days,
         }), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('fixing what the check found') });
         out.raws.push(['Fix reply', fixReply]);
@@ -967,11 +975,17 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     }
     const fx = parseOps(fixReply);
     out.conflicts.push(...fx.conflicts);
-    const summary = { ran: true, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0 };
+    const summary = { ran: true, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0, stancesAdded: 0, refused: 0 };
     let ops = [...firstOps];
     for (const d of fx.drops) {
         const op = ops.find(o => o.id === d.ref && !o.dropped);
         if (!op) continue;
+        // A stance he stated is never dropped: it stays in the review, unticked, with the reason.
+        if (isStanceItem(op, job.stances)) {
+            op.dropRefused = d.reason || 'no reason given';
+            summary.refused++;
+            continue;
+        }
         op.dropped = d.reason || 'Dropped after the check.';
         summary.dropped++;
     }
@@ -993,6 +1007,11 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             ops[ops.indexOf(target)] = next;
             revisedIds.add(target.id);
             summary.fixed++;
+        } else if (raw.ref === null && raw.stance?.length) {
+            const id = nextId++;
+            ops.push({ ...raw, id, source: 'stance' });
+            revisedIds.add(id);
+            summary.stancesAdded++;
         } else if (raw.ref === null && raw.missing?.length) {
             const id = nextId++;
             ops.push({ ...raw, id, source: 'missing', missingFor: raw.missing.filter(n => n >= 1 && n <= out.missing.length) });
@@ -1105,16 +1124,28 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const stamp = canonOp(content, job.storyDate);
     if (stamp && !(stamp.type === 'edit' && result.ops.some(o => !o.invalid && o.type !== 'add' && o.index === stamp.index))) {
         // The chat preset deletes its notebook lines once the card is stamped: only stamp when they are all on the card.
-        const unsure = job.notebook.length && (!result.check.ran || result.check.failed || result.missingLeft.length);
-        const canonWarn = !unsure ? [] : [result.missingLeft.length
-            ? 'Some notebook lines aren\'t on the card yet (listed at the top). Stamping now lets the chat preset delete them.'
-            : 'The check didn\'t run, so it isn\'t known whether every notebook line is on the card. Stamping lets the chat preset delete them.'];
+        const unsureNotebook = job.notebook.length && (!result.check.ran || result.check.failed || result.missingLeft.length);
+        // A stance he stated that the card doesn't hold: stamping lets the preset drop its notebook entry too.
+        const stancesLeft = missingStances(job.stances || [], cardAfter(content, result.ops.filter(o => !o.invalid)).text, personaNames);
+        const unsure = unsureNotebook || stancesLeft.length > 0;
+        const canonWarn = [];
+        if (unsureNotebook) {
+            canonWarn.push(result.missingLeft.length
+                ? 'Some notebook lines aren\'t on the card yet (listed at the top). Stamping now lets the chat preset delete them.'
+                : 'The check didn\'t run, so it isn\'t known whether every notebook line is on the card. Stamping lets the chat preset delete them.');
+        }
+        if (stancesLeft.length) canonWarn.push('Some of his stances aren\'t on the card yet (listed at the top). Stamping now lets the chat preset drop them from its notebook.');
         items.push({ op: stamp, baseWarnings: canonWarn, accept: !unsure });
     }
 
     const stale = result.stale.filter(x => !x.fixedBy);
+    // Lines the sweep was asked to answer, that name what ended or changed, and got neither a change nor a <holds>.
+    const sw0 = result.sweep || {};
+    const touchedNow = new Set(result.ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
+    const unanswered = (sw0.toTest || []).filter(x => x.named && !touchedNow.has(x.index) && !(sw0.holds && sw0.holds.has(x.index + 1)));
     const outdated = [
         ...stale.map(x => `line ${x.line} (${x.label}): ${x.text}${x.allowed ? '' : ' — not in the sections you ticked'}`),
+        ...unanswered.map(x => `line ${x.index + 1} (${x.label}): ${x.text.trim()} — rests on something that ended or changed; the pass for lines no longer true didn't answer it`),
         ...(parsed.conflicts || []), ...(result.conflicts || []),
     ];
     const missingHtml = result.missingLeft.length
@@ -1142,6 +1173,8 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (fx.kept) did.push(`${fx.kept} kept as they were`);
             if (fx.staleFixed) did.push(`${fx.staleFixed} outdated line${fx.staleFixed === 1 ? '' : 's'} changed`);
             if (fx.missingAdded) did.push(`${fx.missingAdded} change${fx.missingAdded === 1 ? '' : 's'} adding notebook lines`);
+            if (fx.stancesAdded) did.push(`${fx.stancesAdded} change${fx.stancesAdded === 1 ? '' : 's'} adding his stances`);
+            if (fx.refused) did.push(`${fx.refused} stance${fx.refused === 1 ? '' : 's'} it tried to drop kept for you to check`);
             if (did.length) text += ` Fix: ${did.join(', ')}.`;
         }
         const rc = result.recheck;
@@ -1215,7 +1248,11 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             }
         }
         const repeatHead = repeats.length ? `<div class="cu-warn">${repeats.length} place${repeats.length === 1 ? '' : 's'} where two lines in one entry or section say much the same, or a field label appears twice (marked below).</div>` : '';
-        let html = `${head}<div class="cu-size">${sizeLine(after)}</div>${repeatHead}`;
+        // Every stance he stated must be in the Knows list of his entry, in his words.
+        const stMissing = missingStances(job.stances || [], after, personaNames);
+        const stanceHead = stMissing.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>His stances not on the card yet</b> (where he stands, or a term he set; add them to the Knows list of his entry, in his words):</div>${stMissing.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>` : '';
+        const order = outOfOrder(cardAfter(content, picked), job.dates);
+        let html = `${head}${stanceHead}<div class="cu-size">${sizeLine(after)}</div>${repeatHead}`;
         let group = null;
         items.forEach((it, i) => {
             const op = it.op;
@@ -1230,12 +1267,15 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             const much = op.kind === 'canon' ? [] : opRepeats(op, after, ignoreNames);
             for (const r of much) warnings.push(`Much like ${r.where}: "${r.excerpt.slice(0, 160)}${r.excerpt.length > 160 ? '…' : ''}"`);
             for (const t of repeatWarnings.get(op.id) || []) if (!much.length || t.startsWith('"')) warnings.push(t);
+            if (order.has(op.id)) warnings.push(order.get(op.id));
+            if (op.dropRefused) warnings.push(`The fix step tried to drop this stance (${op.dropRefused.slice(0, 200)}). A stance he states is kept: tick it if it's right.`);
             const notes = [];
             if (op.fixed && op.firstFound?.length) notes.push(`Fixed after the check (${op.firstFound.map(f => FOUND_TEXT[f.kind] || f.kind).join(', ').toLowerCase()}).`);
             if (op.source === 'stale') notes.push('Added after the check found the line no longer true.');
             if (op.source === 'sweep') notes.push('Found by the pass for lines that are no longer true.');
             if (op.source === 'dates') notes.push('Day label checked against the chat headers.');
             if (op.source === 'missing') notes.push('Added after the check found a notebook line the card didn\'t hold.');
+            if (op.source === 'stance') notes.push('Added because a stance he stated wasn\'t on the card.');
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
             if (op.source === 'history') notes.push('Offered because the entry for the player character is over its size.');

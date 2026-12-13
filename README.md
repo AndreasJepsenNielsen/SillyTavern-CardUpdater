@@ -75,7 +75,8 @@ Each card is done in two steps, so no single request is huge:
    messages that name them (in the text or in the state block's Physics row), plus your messages right next to
    those. A scene that never names them is something they didn't see. These parts are sent in pieces of about
    6,000 tokens, three at a time, and each comes back as a few dated lines of what the character did, saw, heard
-   or was told.
+   or was told. Texts in the preset's framed phone inserts (and its paper and TV inserts) are read as part of the
+   story; the state block, thinking and styles are not.
 2. **The update.** The model gets the card with numbered lines, the new log lines and the tracker rows that name
    the character (not the raw story), and returns a list of changes: change line N (quoting just the words to
    change in a long line), add a line after line N, or remove line N. Every line it doesn't name stays exactly as
@@ -198,7 +199,11 @@ also when the model writes it the other way. Notebook rows the check finds missi
 - Where your persona stands with the character and the terms he set (what he will and won't do, what he is or
   isn't jealous of, his rules for the two of them) always go in the Knows list of their entry for you, dated, even
   when said in passing, and stay until he takes them back on screen. Knows holds only what they learned about you;
-  what they told you about themselves is Shared history.
+  what they told you about themselves is Shared history. The log writes each one as a "Stance:" line in his own
+  words, and the Knows item quotes them: `"his words" (him, Day 39 - …)`. Code checks that every stance in the log
+  is on the card: a missing one goes to the fix step, which must add it, and if it's still missing it's listed at
+  the top of the review and the canon point comes unticked (stamping lets the chat preset drop it from its
+  notebook). The fix step can't drop a stance: one it tries to drop stays in the review, unticked, with its reason.
 - Shared history keeps the beats later scenes call back to and the ones that changed where the two stand (about
   five). When one is added, older lines nothing later refers to go, and the reason says so; what was learned from
   them stays under Knows.
@@ -206,11 +211,16 @@ also when the model writes it the other way. Notebook rows the check finds missi
 - A line rewritten whole keeps every clause the story hasn't contradicted word for word, punctuation included.
 - A named person the character now has lasting dealings with gets their own entry under RELATIONSHIPS.
 - New dated lines go in date order (by day number, calendar date and time of day); a line the model put in the
-  wrong place is moved, and the review says so.
+  wrong place is moved, and the review says so. New lines that different steps add after the same line are put in
+  date order too, and a new line that still sits after a later date is flagged ("Out of date order").
 - On a card over its size warning, every lasting fact still goes in, as short as it can be; Tighten makes room.
 - When where they live or who they are with changes, the pass for lines no longer true goes through every
   section and every relationship entry for lines that still assume the old home or relationship, and tests the
-  Knows lines against later scenes.
+  Knows lines against later scenes. When something ended or changed, code lists the lines that may rest on it
+  (lines naming the person or "the X" involved, every line of GOALS, SECRETS, CONTRADICTIONS, FEARS, STANDING and
+  ORDINARY DAY, and the Now, Wants and Hides lines of the relationship entries), and the pass answers each one
+  with a change or the words that keep it true. A line naming what changed that gets neither shows under
+  **Lines that may no longer be true**.
 - Dates are the story's named days as the chat headers write them. Words that count from a day (yesterday,
   tonight, "four days clean") are flagged.
 - PERSONALITY only changes when the story shows a lasting change. Those rows are unticked by default and flagged.
@@ -240,6 +250,8 @@ unticked.
 - a Knows item whose source tag leaves out who told them, where the other items say it. A line added to a Knows or
   Shared history list gets the indentation of the list's first item, with a note;
 - **rule:** a new line over 50 words, or a line that grows a lot;
+- **rule:** two changed lines of one section or entry with the same new day ("Says the Day 39 event twice in
+  IDENTITY; once is enough");
 - a new line that is mostly the same words as another line of the card, with that line's closest sentence;
 - a line number that was off by one and was moved to the line it plainly fits, or a dated line put in date order;
 - **rule:** a Now or Wants line that reads as a chain of dates;
