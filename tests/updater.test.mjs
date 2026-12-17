@@ -210,7 +210,7 @@ test('prompts name the character and the player, list sections and log lines', (
     assert.ok(U.logSystemPrompt('Rue Bennett', 'Leon Kennedy').includes('Everything between Rue Bennett and Leon Kennedy, including where Leon Kennedy says he stands and any terms he sets, in his words.'));
     const up = U.userPrompt({ card: 'X', title: 'Rue Bennett', sections: ['HISTORY', 'RELATIONSHIPS'], log: ['- a', '- b'], trackers: 't', storyDate: 'Day 3' });
     assert.ok(up.includes('SECTIONS YOU MAY UPDATE: HISTORY, RELATIONSHIPS'));
-    assert.ok(up.includes('<log>\n- a\n- b\n</log>'));
+    assert.ok(up.includes('<log>\nL1| - a\nL2| - b\n</log>'), '0.15.0: the log is numbered');
     assert.ok(up.includes('CURRENT STORY DATE: Day 3'));
     const lp = U.logUserPrompt({ name: 'Rue Bennett', names: ['Rue', 'R.B.'], text: 'story', lastDate: 'Day 2' });
     assert.ok(lp.includes('also written as: Rue, R.B.') && lp.includes('Day 2') && lp.includes('<story_part>\nstory\n</story_part>'));
@@ -360,22 +360,22 @@ test('tighten: flags changes to lines from the original card', () => {
 test('prompts: say-it-once, keep-it-short and the size note', () => {
     const sys = U.systemPrompt('Leon');
     assert.ok(sys.includes('SAY IT ONCE') && sys.includes('KEEP IT SHORT AND PLAIN'));
-    assert.ok(sys.includes('One event per line') && sys.includes('about five'));
-    assert.ok(sys.includes('This wins over copying the card') && sys.includes('Leave out clock times') && sys.includes('As it grows) and change any that no longer agree'));
+    assert.ok(sys.includes('one scene, one line') && sys.includes('Leave out clock times'), '0.15.1: one scene, one line');
     assert.ok(U.tightenSystemPrompt('Leon').includes('Split a [new] line that crams several events'));
     assert.ok(U.tightenSystemPrompt('Leon').includes('Only lines marked [new]'));
     assert.match(U.sizeNote(8012, 5000), /about 8,012 tokens\. LIMIT: 5,000 tokens\. The card is already over the limit/);
     assert.match(U.sizeNote(3000, 5000), /must not take the card over the limit/);
     assert.equal(U.sizeNote(3000, 0), 'CARD SIZE: about 3,000 tokens.');
     const up = U.userPrompt({ card: 'X', title: 'Jules', sections: ['HISTORY'], log: ['- a'], tokens: 8000, limit: 5000 });
-    assert.ok(up.includes('CARD SIZE: about 8,000 tokens. LIMIT: 5,000 tokens.'));
+    assert.ok(!up.includes('CARD SIZE'), '0.15.0: no size work in the update; the cuts step handles size');
     const tp = U.tightenUserPrompt({ card: '[new] x', title: 'Jules', sections: ['HISTORY', 'RELATIONSHIPS'], tokens: 8000, limit: 5000 });
     assert.ok(tp.includes('SECTIONS YOU MAY TIGHTEN: HISTORY, RELATIONSHIPS') && tp.includes('LIMIT: 5,000'));
 });
 
 test('0.4 rules: keep order, names, contradictions, homes, explicit facts', () => {
     const sys = U.systemPrompt('Leon');
-    for (const part of ['WHAT TO KEEP WHEN YOU CONDENSE', 'Never keep an answer without what it answered', 'comparisons the character draws between Leon', '[check: what is unclear]', '<conflict>', 'What they hide: SECRETS', 'Never soften, censor or drop explicit or sexual facts', 'keep conditions and qualifiers']) {
+    // 0.15.0 took the condense list, [check:] and contradiction reports out of the update.
+    for (const part of ['What they hide: SECRETS']) {
         assert.ok(sys.includes(part), part);
     }
     assert.ok(U.logSystemPrompt('Jules', 'Leon').includes('write "unclear who" rather than guessing'));
@@ -705,7 +705,6 @@ test('0.6: update prompt asks for a change list with find for long lines and lin
     const sys = U.systemPrompt('Leon');
     assert.ok(sys.includes('<change type="edit" line="57">\n<source>') && sys.includes('<change type="add" after="80">') && sys.includes('<change type="remove" line="12">'));
     assert.ok(sys.includes('Use this for any line longer than about thirty words'));
-    assert.ok(sys.includes('Read every line of the card against the log'));
     assert.ok(sys.includes('that something was unannounced'));
     const up = U.userPrompt({ card: '1| X', title: 'Jules', sections: ['HISTORY (lines 17-19)'], log: ['- a'] });
     assert.ok(up.includes('(each line starts with its number)') && up.includes('SECTIONS YOU MAY UPDATE: HISTORY (lines 17-19)'));
@@ -729,7 +728,6 @@ test('0.6.1: secrets, Knows, angles, growing lines, the player\'s looks and shor
         'A different angle is not a repeat',
         'add the new part and keep the earlier parts that still hold',
         'Never write how Leon looks or what they wear or carry',
-        'One day gets at most two new lines',
     ]) assert.ok(sys.includes(part), part);
     assert.ok(U.fixSystemPrompt('Leon').includes('A secret is out only when'), 'the fix step gets the same rules');
     const chk = U.opsCheckSystemPrompt('Leon');
@@ -868,7 +866,8 @@ test('0.7: the update lists what is true now first, and the rules for ending old
     assert.deepEqual(p.now, ["- Lives in Leon's apartment since Day 9 - Sunday 25 May.", '- Tells Ellis it is over on Tuesday 27 May.']);
     assert.deepEqual(U.parseOps('<none/>').now, []);
     const sys = U.systemPrompt('Leon');
-    for (const part of ['<now>', 'what they are leaving or have left', 'moving out ends wanting to keep the place', 'With Leon, since Day 7 - Friday 23 May, she cries in front of him.', 'a sentence of its own about that person', 'Never join it onto another sentence', 'The latest word wins', 'add an entry for them at the end of RELATIONSHIPS', 'Now, Wants, Hides and Speech lines say how things stand today', 'a new line goes in date order', 'see STORY DAYS', 'reviewed by hand', 'quoted sample line']) assert.ok(sys.includes(part), part);
+    // 0.15.3: lines the new facts make untrue are the stale-line step's; date order is code's.
+    for (const part of ['<now>', '("With Leon she cries in front of him.")', 'a sentence of its own about that person', 'Never join it onto another sentence', 'The latest word wins', 'add an entry for them at the end of RELATIONSHIPS', 'Now, Wants, Hides and Speech lines say how things stand today', 'see STORY DAYS', 'quoted sample line']) assert.ok(sys.includes(part), part);
     const up = U.userPrompt({ card: 'C', title: 'Jules', sections: ['GOALS (lines 1-2)'], log: ['- a'], days: 'STORY DAYS (write dates in this form): Day 9 - Sunday 25 May' });
     assert.ok(up.includes('STORY DAYS (write dates in this form): Day 9 - Sunday 25 May') && up.includes('Return only the <now> block'));
     assert.match(U.sizeNote(7800, 5000), /Still put every lasting fact on it/);
@@ -879,10 +878,11 @@ test('0.7: the update lists what is true now first, and the rules for ending old
 
 test('0.7: the pass for lines no longer true gets the card, what is true now, the log and the planned changes', () => {
     const sys = U.sweepSystemPrompt('Leon');
-    for (const part of ['line by line, from the first section to the last', 'SPEECH AND VOICE, LIKES, FEARS, COPING, SMALL HABITS, LIMITS', 'fears of losing something they have already chosen to give up', 'With Leon, since Day 7 - Friday 23 May, she …', 'never a clause joined on with a comma or a semicolon', 'Skip lines a planned change already fixes', 'SAY IT ONCE', '<change type="edit" line="57">']) assert.ok(sys.includes(part), part);
+    // 0.15.0: the sweep answers only the lines it is given, with a change or a <holds>.
+    for (const part of ['<change type="edit" line="57">', '<holds line="N">untouched</holds>', '<holds line="N">unsure</holds>']) assert.ok(sys.includes(part), part);
     const ops = U.resolveOps(DAY9, [{ id: 1, type: 'edit', line: 7, find: 'alone in Ellis\'s penthouse', text: 'with Leon in his apartment' }], U.updatableRanges(DAY9));
-    const up = U.sweepUserPrompt({ card: U.numberCard(DAY9), title: 'Jules', sections: ['IDENTITY (lines 6-7)'], now: ['- Lives with Leon.'], log: ['- Day 9: moved in.'], ops, days: 'STORY DAYS: x' });
-    assert.ok(up.includes('<now>\n- Lives with Leon.\n</now>') && up.includes('#1 CHANGE line 7 (IDENTITY)') && up.includes('SECTIONS THE PLAYER TICKED: IDENTITY (lines 6-7). Changes in other sections are fine') && up.includes('STORY DAYS: x'));
+    const up = U.sweepUserPrompt({ card: U.numberCard(DAY9), title: 'Jules', sections: ['IDENTITY (lines 6-7)'], now: ['- Lives with Leon.'], log: ['- Day 9: moved in.'], ops, days: 'STORY DAYS: x', toTest: [{ index: 6, line: 7, label: 'IDENTITY', text: '- Kept.' }] });
+    assert.ok(up.includes('<now>\n- Lives with Leon.\n</now>') && up.includes('LINES TO TEST') && up.includes('line 7 (IDENTITY): - Kept.') && up.includes('L1| - Day 9: moved in.') && up.includes('STORY DAYS: x'));
     assert.ok(U.sweepUserPrompt({ card: 'C', title: 'J', sections: [], now: [], log: [], ops: [] }).includes('(not listed; use the log)'));
 });
 
@@ -991,7 +991,7 @@ test('0.8: the update must put every notebook line on the card; the check report
     assert.ok(up.includes("NOTEBOOK: THE GAME'S RECORD OF WHAT PEOPLE SAW, HEARD, FOUND OUT, KNOW AND TOLD, LINES NAMING Jules (the game deletes these lines") && up.includes('<notebook>\n[R] Jules has heard from Leon: his mother killed herself.'));
     assert.ok(!U.userPrompt({ card: 'C', title: 'Jules', sections: [], log: [] }).includes('NOTEBOOK'), 'no block without notebook lines');
     const sys = U.systemPrompt('Leon');
-    assert.ok(sys.includes('keep a Knows list of what this character has learned about Leon') && sys.includes('NOTEBOOK lines (when given)') && sys.includes('what they learned about Leon or told Leon (every NOTEBOOK line)'));
+    assert.ok(sys.includes('keep a Knows list of what this character has learned about Leon') && sys.includes('NOTEBOOK lines (when given)'));
     const chk = U.opsCheckUserPrompt({ card: 'C', title: 'Jules', ops: [], log: [], notebook: nb });
     assert.ok(chk.includes('must be on the card'));
     const re = U.opsCheckUserPrompt({ card: 'C', title: 'Jules', ops: [], log: [], notebook: nb, only: [] });
@@ -1030,7 +1030,7 @@ test('0.8.1: the notebook rules: knowledge, secrets with who knows, what they to
     assert.ok(U.opsCheckSystemPrompt('Leon', { stale: false }).includes('The NOTEBOOK is a source just like the log'), 'also when checking the fixes');
     const nb = ['[R] Dez saw x.'];
     assert.ok(U.fixUserPrompt({ card: 'C', title: 'Dez', sections: [], log: [], ops: [], problems: [], stale: [], notebook: nb }).includes('<notebook>\n[R] Dez saw x.'));
-    assert.ok(U.sweepUserPrompt({ card: 'C', title: 'Dez', sections: [], now: [], log: [], ops: [], notebook: nb }).includes('(a source, like the log)'));
+    assert.ok(!U.sweepUserPrompt({ card: 'C', title: 'Dez', sections: [], now: [], log: [], ops: [], notebook: nb }).includes('<notebook>'), '0.15.0: the sweep gets only the lines to test, what is true now and the log');
 });
 
 test('0.8.1: a card without CANON POINT gets one before its first section', () => {
@@ -1071,40 +1071,9 @@ test('0.9: their own lines are collected with the story\'s state, tags taken out
     assert.deepEqual(U.spokenLines(STORY, ['Nobody']), []);
 });
 
-test('0.9: the outline of a card is its layout without its content', () => {
-    const outline = U.cardOutline('JULES VAUGHN — Lead character\n\nCANON POINT\nPortrayed after.\n\nIDENTITY\n- 23.\n\nRELATIONSHIPS\nRUE BENNETT\n- Now: x\n- Wants: y\n\nELLIS\n- Wants: z\n\nAPPEARANCE\n- Tall.');
-    assert.equal(outline, 'NAME — (tier) character\nCANON POINT\nIDENTITY\nRELATIONSHIPS\n  NAME (who they are to this character)\n  - Now: …\n  - Wants: …\nAPPEARANCE');
-});
 
-test('0.9: the new-card prompts: story only, tiers, own lines as samples, the template, the stamp', async () => {
-    const { CARD_TEMPLATE } = await import('../template.js');
-    assert.ok(CARD_TEMPLATE.startsWith('CHARACTER CARD TEMPLATE — v12') && CARD_TEMPLATE.includes('FINAL CHECKS') && CARD_TEMPLATE.trim().endsWith('says nothing their entry contradicts.'));
-    const sys = U.newCardSystemPrompt('Leon', CARD_TEMPLATE);
-    for (const part of ['Never invent backstory', 'the story wins over the template\'s counts', 'Minor (at most 700 tokens)', 'Sample lines come from their own lines in the story', 'Written from the story, updated with the story up to', 'CHARACTER CARD TEMPLATE — v12', '<tier>', 'an entry for Leon']) assert.ok(sys.includes(part), part);
-    const up = U.newCardUserPrompt({ name: 'Simon Aldridge', forms: ['Simon Aldridge', 'Simon'], count: 3, firstDate: 'Day 7 - Friday 23 May', lastDate: 'Day 8 - Saturday 24 May', log: ['- Day 7: x'], lines: ['(Cornered) "I only came."'], notebook: ['[R] Simon told Leon: y.'], outline: 'CANON POINT', storyDate: 'Day 8 - Saturday 24 May', days: 'STORY DAYS: z' });
-    for (const part of ['NEW CARD FOR: Simon Aldridge (also written as: Simon). Seen in 3 replies, from Day 7 - Friday 23 May to Day 8 - Saturday 24 May.', '<outline>\nCANON POINT', '<log>\n- Day 7: x', '<lines>\n(Cornered)', '<notebook>\n[R] Simon told Leon', 'STORY DAYS: z']) assert.ok(up.includes(part), part);
-    const fix = U.newCardFixUserPrompt({ name: 'Simon', log: [] }, 'CARD', [{ kind: 'unsupported', text: 'a brother -> not in the story' }]);
-    assert.ok(fix.includes('YOUR CARD:\n<card>\nCARD\n</card>') && fix.includes('UNSUPPORTED: a brother -> not in the story') && !fix.includes('Write the card for Simon. Return'));
-});
 
-test('0.9: new-card replies and check replies are read', () => {
-    assert.deepEqual(U.parseNewCard('<think>x</think><tier>Supporting</tier>\n<card>\nSIMON — Supporting character\n\nIDENTITY\n- x\n</card>'), { card: 'SIMON — Supporting character\n\nIDENTITY\n- x', tier: 'supporting' });
-    assert.deepEqual(U.parseNewCard('nothing'), { card: '', tier: '' });
-    assert.deepEqual(U.parseCardCheck('<problem kind="missing">his job -> curator, Day 7</problem><problem kind="odd">x</problem>'), [{ kind: 'missing', text: 'his job -> curator, Day 7' }, { kind: 'wrong', text: 'x' }]);
-    assert.deepEqual(U.parseCardCheck('<ok/>'), []);
-    assert.equal(U.parseCardCheck('fine'), null);
-    assert.ok(U.newCardCheckSystemPrompt('Leon').includes('a sample line that isn\'t one of their own lines'));
-});
 
-test('0.9: code warnings for a new card: needed sections, the entry for the player, size, dates', () => {
-    const bare = 'SIMON — Minor character\n\nIDENTITY\n- Curator. Met Leon yesterday at 3 PM.';
-    const w = U.newCardWarnings(bare, { tier: 'minor', personaNames: ['Leon'] });
-    for (const part of ['No CANON POINT section.', 'No PERSONALITY section.', 'No SPEECH AND VOICE section.', 'No APPEARANCE section.', 'No RELATIONSHIPS section.', 'No BODY section.']) assert.ok(w.includes(part), part);
-    assert.ok(w.some(x => x.startsWith('Counts from a day: yesterday')) && w.some(x => x.startsWith('Clock time: 3 PM')));
-    const full = 'SIMON — Minor character\n\nCANON POINT\nWritten from the story, updated with the story up to Day 8 - Saturday 24 May.\n\nIDENTITY\n- Curator.\n\nPERSONALITY\n1. Alone: x\n\nSPEECH AND VOICE\nSmooth.\n\nRELATIONSHIPS\nJULES\n- Wants: x\n\nAPPEARANCE\n- Grey suit.\n\nBODY\n- Lean, pale, grey chest hair.';
-    assert.deepEqual(U.newCardWarnings(full, { tier: 'minor', personaNames: ['Leon'] }), ['No entry for Leon under RELATIONSHIPS.']);
-    assert.ok(U.newCardWarnings(`${full}\n${'- word '.repeat(1200)}`, { tier: 'minor', personaNames: [] }).some(x => x.includes('over the minor limit of 700')));
-});
 
 // ---------------------------------------------------------------- 0.9.1: one heading per list
 
@@ -1231,7 +1200,6 @@ test('0.9.2: the updater may change BODY and INTIMACY, offered after Appearance'
         '- Name body parts by their plain word (breasts, nipples, pussy, lips, clit, cock, balls, ass), never a stand-in (the pink of her, her sex, down there). The roleplay model copies the card\'s wording into the story.',
     ]) {
         assert.ok(sys.includes(part), part.slice(0, 40));
-        assert.ok(U.sweepSystemPrompt('Leon').includes(part), `sweep: ${part.slice(0, 40)}`);
     }
 });
 
@@ -1253,27 +1221,7 @@ test('0.9.2: a section update with a stand-in is flagged', () => {
     assert.ok(!U.checkUpdate('body', 'Slim.', 'Slim. Pale pink nipples. A rose tattoo on her hip since Day 12.').some(x => x.startsWith('Stand-in')));
 });
 
-test('0.9.2: a new card needs BODY unless IDENTITY gives an age under 18, and names parts plainly', () => {
-    const base = (identity, extra = '') => `X — Minor\n\nCANON POINT\nWritten from the story.\n\nIDENTITY\n${identity}\n\nPERSONALITY\n1. Alone: x\n\nSPEECH AND VOICE\nSmooth.\n\nRELATIONSHIPS\nLEON\n- Wants: x\n\nAPPEARANCE\n- Grey suit.${extra}`;
-    const noBody = (id) => U.newCardWarnings(base(id), { tier: 'minor', personaNames: ['Leon'] }).includes('No BODY section.');
-    for (const id of ['- Curator.', '- 22, curator.', '- Age: 34. Curator.', '- 19-year-old student.', '- Rue Bennett, 18, student.', '- Fifties. Real estate.',
-        '- Maria Lopez, 34, has a 5-year-old daughter.', '- Nurse. Has a 6-year-old son.', '- Teacher. Her kids, ages 5 and 7.', '- Lives with her 16-year-old little sister.']) assert.ok(noBody(id), id);
-    for (const id of ['17. Lives with her mother.', '- Age: 16.', '- Aged sixteen, a junior.', '- A 15-year-old sophomore.', '- Gia Bennett, 14, Rue\'s sister.', '- 13 years old.']) assert.ok(!noBody(id), id);
-    assert.equal(U.identityAge(base('- Curator.')), null);
-    assert.equal(U.identityAge(base('- Rue Bennett, 17, recovering.')), 17);
-    const w = U.newCardWarnings(base('- 22.', '\n\nBODY\n- Slim.\n\nINTIMACY\nThe pink of her flushes. Says little down there.'), { tier: 'minor', personaNames: ['Leon'] });
-    assert.deepEqual(w, ['Stand-in for a body part: the pink of her, down there. Name the part plainly (breasts, nipples, pussy, lips, clit, cock, balls, ass).']);
-});
 
-test('0.10: the built-in template is v12 and the settings say so', async () => {
-    const fs = await import('node:fs');
-    const { CARD_TEMPLATE } = await import('../template.js');
-    assert.ok(CARD_TEMPLATE.startsWith('CHARACTER CARD TEMPLATE — v12\n') && CARD_TEMPLATE.includes('\nBODY — adults only (18+)') && CARD_TEMPLATE.includes('\nINTIMACY — adults only.'));
-    for (const part of ['\nSplices. A line about something else', 'rewritten whole, from how the newest scene ended', 'never only a label such as "the soft voice"', '\n32. Read the Now, Wants, Hides and Speech lines', '\n33. Search every section outside RELATIONSHIPS']) assert.ok(CARD_TEMPLATE.includes(part), part);
-    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-    assert.ok(index.includes('empty = the built-in v12') && index.includes('Empty uses the built-in template (v12)') && index.includes('Built-in: CHARACTER CARD TEMPLATE — v12'));
-    assert.ok(!/\bv8\b/.test(index));
-});
 
 // ---------------------------------------------------------------- 0.10: how they are with the player character, the final read
 
@@ -1348,8 +1296,8 @@ test('0.10: the rewrite prompt reads the scenes to the end and describes the ear
     const up = U.portraitUserPrompt({ card: U.numberCard(WITH_LEON), title: 'Jules', entry: targets.entry, targets, scenes: '[#5] Narrator: x', cut: true, log: ['- Day 9: y'], days: 'STORY DAYS: z' });
     assert.ok(up.includes(`THE LINES TO REWRITE (the entry is LEON KENNEDY):\nline ${WITH_LEON.split('\n').findIndex(l => l.startsWith('2. With her'))+1} (PERSONALITY): 2. With her closest person`) && up.includes('older scenes left out for length') && up.includes('<scenes>\n[#5] Narrator: x\n</scenes>') && up.includes('STORY DAYS: z'));
     // The other steps leave those lines to it, and the log keeps the last word of a scene.
-    assert.ok(U.systemPrompt('Leon', { portrait: true }).includes('LINES THAT ANOTHER STEP WRITES') && !U.systemPrompt('Leon').includes('LINES THAT ANOTHER STEP WRITES'));
-    assert.ok(U.sweepSystemPrompt('Leon', { portrait: true }).includes('LINES THAT ANOTHER STEP WRITES') && U.fixSystemPrompt('Leon', { portrait: true }).includes('LINES THAT ANOTHER STEP WRITES'));
+    // 0.15.0: lines another step writes are left out of the card a step sees, not ruled out in its prompt.
+    assert.ok(!U.systemPrompt('Leon', { portrait: true }).includes('LINES THAT ANOTHER STEP WRITES') && !U.sweepSystemPrompt('Leon', { portrait: true }).includes('LINES THAT ANOTHER STEP WRITES'));
     const log = U.logSystemPrompt('Jules', 'Leon');
     assert.ok(log.includes('The latest word wins') && log.includes('A "Lasting" line holds only what still holds at the end of this part') && log.includes('not only the label'));
     for (const p of [U.systemPrompt('Leon'), U.sweepSystemPrompt('Leon'), U.tightenSystemPrompt('Leon')]) assert.ok(!p.includes('short clause such as'), 'no spliced clauses');
@@ -1437,17 +1385,18 @@ test('0.11: the prompts carry the new rules, with no names from any story', () =
     const sys = U.systemPrompt('Sam');
     for (const part of ['is a plan: a dated line in Shared history saying it was set', 'One act is history, not behaviour', 'What a character thinks, guesses, suspects or jokes is not a fact', 'Count by occasion, never by message bubble',
         'rewrite the whole line from how the newest scene ended', 'word for word, punctuation included', 'where he stands with them and the terms he set', 'A stance stays until he takes it back on screen',
-        'what they told Sam about themselves is Shared history', 'the terms he set: the Knows list', 'where Sam stands and the terms he set', 'remove older lines that nothing later refers to',
-        'a Shared history beat that nothing later refers to', 'Two lines never give different figures for the same thing', 'How the character took it is left out', 'An event goes in Shared history, dated']) assert.ok(sys.includes(part), part);
+        'what they told Sam about themselves is Shared history', 'the terms he set: the Knows list',
+        'Two lines never give different figures for the same thing', 'How the character took it is left out', 'An event goes in Shared history, dated']) assert.ok(sys.includes(part), part);
     const log = U.logSystemPrompt('Maya', 'Sam');
     for (const part of ['logged as a plan', 'never as what happened; a joke is logged as a joke', 'one line per occasion, not per bubble', 'where Sam says he stands and any terms he sets']) assert.ok(log.includes(part), part);
     const chk = U.opsCheckSystemPrompt('Sam');
     for (const part of ['that the log shows on one day only', 'a guess, suspicion or joke written as fact', 'Tracker rows show the current situation only', 'a manner phrase in a Shared history line', 'two lines that give different figures for the same thing', 'still assume the old home or relationship']) assert.ok(chk.includes(part), part);
-    assert.ok(U.sweepSystemPrompt('Sam').includes('go through GOALS, SECRETS, FEARS, LIMITS, STANDING, ORDINARY DAY, SOCIAL WORLD, KNOWLEDGE and every relationship entry') && U.sweepSystemPrompt('Sam').includes('Test Knows lines too'));
     const pt = U.portraitSystemPrompt('Sam');
     assert.ok(pt.includes('Keep what still holds from the old line, in its own words') && pt.includes('Each thing is said once.'));
-    assert.ok(U.checkSystemPrompt('Sam').includes('a planned event written as if it happened') && U.newCardCheckSystemPrompt('Sam').includes('Tracker rows show the current situation only'));
-    const all = [sys, log, chk, U.sweepSystemPrompt('Sam'), pt, U.fixSystemPrompt('Sam'), U.tightenSystemPrompt('Sam'), U.coherenceSystemPrompt('Sam'), U.checkSystemPrompt('Sam'), U.newCardSystemPrompt('Sam', 'T')].join('\n');
+    assert.ok(U.checkSystemPrompt('Sam').includes('a planned event written as if it happened'));
+    // 0.16.0: the fill step's own words name no one either (the v13 template it carries uses its own examples).
+    const fillOwn = U.fillSystemPrompt('Maya', 'Sam').split('THE TEMPLATE (how every card')[0];
+    const all = [sys, log, chk, U.sweepSystemPrompt('Sam'), pt, U.fixSystemPrompt('Sam'), U.tightenSystemPrompt('Sam'), U.coherenceSystemPrompt('Sam'), U.checkSystemPrompt('Sam'), fillOwn].join('\n');
     assert.ok(!/\b(Jules|Ellis|Alamo|Leon|Rue|Nate|Sofia|Euphoria)\b/.test(all), all.match(/\b(Jules|Ellis|Alamo|Leon|Rue|Nate|Sofia|Euphoria)\b/)?.[0]);
 });
 
@@ -1599,10 +1548,10 @@ test('0.12.0: the log prompt asks for message numbers and exact words; changes o
     const log = U.logSystemPrompt('Jules', 'Leon');
     assert.ok(log.includes('End every line with the message it comes from') && log.includes('copied letter for letter in quotes') && log.includes('never reworded inside the quotes'));
     const sys = U.systemPrompt('Leon');
-    assert.ok(sys.includes('Write the <source> first') && sys.includes('<source>the log lines this change rests on'));
+    assert.ok(sys.includes('name the log lines the change rests on by their numbers (L12, L15)') && sys.includes('<source>L12, L15 (the numbers of the log lines it rests on)</source>'), '0.15.0: sources are log line numbers');
     assert.ok(sys.includes('needs log lines from two different days in its source'));
     const p = U.portraitSystemPrompt('Leon');
-    assert.ok(p.includes('Now carries no date') && p.includes('<source>the scene lines it rests on'));
+    assert.ok(p.includes('Now carries no date') && p.includes('six to twelve words'), '0.15.7: short portrait sources');
     assert.ok(U.coherenceSystemPrompt('Leon').includes('A sentence that doesn\'t read') && U.coherenceSystemPrompt('Leon').includes('never split one line of a list into two'));
     assert.ok(U.opsCheckSystemPrompt('Leon').includes('what its SOURCE says'));
     const [op] = U.parseOps('<change type="edit" line="3"><source>- Day 39: x (#2)</source><new>y</new></change>').ops;
@@ -1774,7 +1723,7 @@ test('0.12.2: his stances are logged in his words, must reach Knows, and are nev
     const fx = U.fixSystemPrompt('Sam');
     assert.ok(fx.includes('A Knows item about where Sam stands or a term he set is never dropped') && fx.includes('<change stance="1,2" type="add" after="80">'));
     const fu = U.fixUserPrompt({ card: 'C', title: 'J', sections: [], log: [], ops: [], problems: [], stale: [], stances: ['- Day 39 - Tuesday 24 June: Stance: "That Tuesday might still cost you me." (#812)'] });
-    assert.ok(fu.includes("STANCES THE CARD DOESN'T HOLD YET") && fu.includes('1. - Day 39') && fu.includes(', the missing stances'));
+    assert.ok(fu.includes("STANCES THE CARD DOESN'T HOLD YET") && fu.includes('1. - Day 39') && fu.includes('Fix the missing stances'));
     assert.deepEqual(U.parseOps('<change stance="1,2" type="add" after="9"><new>  - "x y z" (him, Day 39)</new></change>').ops[0].stance, [1, 2]);
     const log = ['- Day 39 - Tuesday 24 June: Stance: "That Tuesday might still cost you me." (#812)', '- Day 39 - Tuesday 24 June: she texts Ellis. (#813)', '- Day 39 - Tuesday 24 June: Stance: "Every time you say you love me I will think of you with him." (#815)'];
     const st = U.stanceLines(log);
@@ -1801,17 +1750,16 @@ test('0.12.2: when something ended, the sweep answers each line that may rest on
     const t = U.linesToTest(card, { now: ['- She ended the arrangement with Ellis on Day 39.'] });
     const at = n => t.find(x => x.index === n - 1);
     assert.ok(at(7)?.named, 'names Ellis');
-    assert.ok(at(13) && !at(13).named, 'CONTRADICTIONS is always tested');
-    assert.ok(at(17)?.named, "a line in Ellis's own entry");
+    // 0.15.0: only lines that name what ended are tested; the update rewrites the ended person's own entry.
     assert.ok(at(22)?.named, '"the arrangement"');
     assert.ok(at(27)?.named, 'a named line in any section');
     assert.ok(!at(19) && !at(24), 'lists are left out');
     assert.deepEqual(U.linesToTest(card, { now: ['- Lives with Sam.'] }), [], 'nothing ended: nothing to test');
     assert.ok(!U.linesToTest(card, { now: ['- She ended it with Ellis.'], skip: new Set([6]) }).some(x => x.index === 6), 'skipped lines stay out');
     assert.deepEqual([...U.parseHolds('<holds line="10">she still paints</holds>').entries()], [[10, 'she still paints']]);
-    const up = U.sweepUserPrompt({ card: 'C', title: 'J', sections: [], now: [], log: [], ops: [], toTest: [at(13)] });
-    assert.ok(up.includes('LINES TO TEST') && up.includes('line 13 (CONTRADICTIONS): - Wants to be chosen out loud; lives as a secret.') && up.includes('a <change> or a <holds> for every line under LINES TO TEST'));
-    assert.ok(U.sweepSystemPrompt('Sam').includes('<holds line="N">the words in WHAT IS TRUE NOW or the log that keep it true</holds>'));
+    const up = U.sweepUserPrompt({ card: 'C', title: 'J', sections: [], now: [], log: [], ops: [], toTest: [{ index: 12, line: 13, label: 'CONTRADICTIONS', text: '- Wants to be chosen out loud; lives as a secret.' }] });
+    assert.ok(up.includes('LINES TO TEST') && up.includes('line 13 (CONTRADICTIONS): - Wants to be chosen out loud; lives as a secret.') && up.includes('Answer every line under LINES TO TEST with one <change> or one <holds>.'));
+    assert.ok(U.sweepSystemPrompt('Sam').includes('<holds line="N">L12</holds>') && U.sweepSystemPrompt('Sam').includes('<holds line="N">untouched</holds>'));
 });
 
 test('0.12.2: one event once per section', () => {
@@ -1914,7 +1862,7 @@ test('0.12.3: a change is checked against its own entry and the lines about that
 
 test('0.12.3: lines written before the change, and carried-over lines that break a rule, go to the fix step', () => {
     const fx = U.fixSystemPrompt('Sam');
-    assert.ok(fx.includes('<change lint="19" type="edit" line="19">') && fx.includes('<change before="19" type="remove" line="19">') && fx.includes('<holds line="19">the log line, as it reads</holds>'));
+    assert.ok(fx.includes('<change lint="19" type="edit" line="19">') && fx.includes('<change before="19" type="remove" line="19">') && fx.includes('<holds line="19">untouched</holds>'));
     const fu = U.fixUserPrompt({ card: 'C', title: 'J', sections: [], log: [], ops: [], problems: [], stale: [], lint: [{ line: 22, label: 'RELATIONSHIPS / SAM', text: '- Now: seven texts.', problem: 'Counts messages: "seven texts".' }], before: [{ index: 32, label: 'CONTRADICTIONS', text: '- Lives as a secret.' }], changeDay: 'Day 39' });
     assert.ok(fu.includes('LINES ALREADY ON THE CARD THAT BREAK A RULE:\nline 22 (RELATIONSHIPS / SAM): - Now: seven texts.\n  -> Counts messages') && fu.includes('LINES WRITTEN BEFORE THE CHANGE ON Day 39') && fu.includes('line 33 (CONTRADICTIONS): - Lives as a secret.'));
     const p = U.parseOps('<change lint="22" type="edit" line="22"><new>- Now: x.</new></change><change before="33" type="remove" line="33"></change>');
@@ -2074,12 +2022,11 @@ test('0.13.0: per line in a block, a line that records speech needs quotes; quot
 
 test('0.13.0: the prompts ask for quoted sources, removals with a source, and say the second round is the last', () => {
     const up = U.systemPrompt('Leon');
-    assert.ok(up.includes('a change that adds anything needs a source line whose quoted words are in the message it names'));
-    assert.ok(up.includes('A removal\'s <source> is the log line that shows it is no longer true'));
-    assert.ok(up.includes('<source>the log line that shows it is no longer true, copied with its message number and quote; or "line 40"'));
+    assert.ok(up.includes('A log line is a source as a whole: code checks its quote against the chat'));
+    assert.ok(up.includes('<source> is the number of the log line that shows it is no longer true (L12), or "line N" for the line that already says it.'));
     const fx = U.fixUserPrompt({ card: 'C', title: 'T', sections: [], log: [], trackers: '', storyDate: '', ops: [], problems: [], stale: [], round: 2 });
     assert.ok(fx.startsWith('SECOND AND LAST ROUND.'));
-    assert.ok(U.fixSystemPrompt('Leon').includes('A stale line with no change and no <holds> is removed.'));
+    assert.ok(U.fixSystemPrompt('Leon').includes('A stale line with no change and no <holds> stays as it is and is listed for the player.'), '0.15.0: never removed unanswered');
     assert.ok(U.opsCheckSystemPrompt('Leon').includes('drawn from one scene, in any section, Now and Wants included'));
 });
 
@@ -2119,3 +2066,168 @@ test('0.14.0: every step\'s thinking is leashed and capped', () => {
     }
     assert.equal(U.thinkingLeash('other'), '');
 });
+
+// ---------------------------------------------------------------- 0.16.0: new cards through the update pipeline, created sections
+
+test('0.16.0: the built-in template is v13, and the old new-card path and its settings box are gone', async () => {
+    const fs = await import('node:fs');
+    const { CARD_TEMPLATE } = await import('../template.js');
+    assert.ok(CARD_TEMPLATE.startsWith('CHARACTER CARD TEMPLATE — v13') && CARD_TEMPLATE.includes('\nBODY — adults only (18+)') && CARD_TEMPLATE.includes('\nINTIMACY — adults only.'));
+    for (const gone of ['cardOutline', 'newCardSystemPrompt', 'newCardUserPrompt', 'newCardCheckSystemPrompt', 'parseNewCard', 'parseCardCheck', 'newCardWarnings', 'newCardFixUserPrompt']) assert.equal(U[gone], undefined, gone);
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    for (const gone of ['runNewCard', 'renderNewCard', 'cardTemplate']) assert.ok(!index.includes(gone), gone);
+    assert.ok(index.includes('newCardTarget(') && index.includes('saveNewCard('));
+});
+
+test('0.16.0: an IDENTITY age under 18 is read from the card', () => {
+    const base = id => `X — Lead character\n\nIDENTITY\n${id}\n\nAPPEARANCE\n- Grey suit.`;
+    for (const id of ['- Curator.', '- Maria Lopez, 34, has a 5-year-old daughter.', '- Lives with her 16-year-old little sister.']) {
+        const age = U.identityAge(base(id));
+        assert.ok(age === null || age >= 18, id);
+    }
+    for (const id of ['17. Lives with her mother.', '- Age: 16.', '- A 15-year-old sophomore.', '- Gia Bennett, 14, Rue\'s sister.']) assert.ok(U.identityAge(base(id)) < 18, id);
+});
+
+test('0.16.0: a new card starts from a skeleton built in code: every lead heading, the entry for the player', () => {
+    const sk = U.skeletonCard('Maya Cole', 'Leon');
+    const lines = sk.split('\n');
+    assert.equal(lines[0], 'MAYA COLE — Lead character');
+    assert.deepEqual(U.sectionRanges(sk).filter(r => r.kind !== 'preamble').map(r => r.kind), U.LEAD_LAYOUT.map(([k]) => k), 'every lead section, in the template\'s order');
+    assert.deepEqual(U.missingKinds(sk, 'lead'), [], 'nothing missing');
+    assert.equal(U.cardTier(sk, 7000).tier, 'lead');
+    const at = lines.indexOf('LEON');
+    assert.ok(at > 0, 'the entry is under the persona name');
+    assert.deepEqual(lines.slice(at + 1, at + 7), ['- Now:', '- Wants:', '- Hides:', '- Speech:', '- Knows:', '- Shared history:']);
+    assert.ok(!/[a-z]/.test(lines.slice(1).filter(l => l && !l.startsWith('-') && !l.startsWith('Written')).join('')), 'no content but the headings, the CANON line and the field labels');
+    // The portrait writes the empty fields, and the stamp is the normal one.
+    const pt = U.portraitTargets(sk, ['Leon']);
+    assert.deepEqual(pt.fields.map(f => f.text), ['- Now:', '- Wants:', '- Hides:', '- Speech:'], 'the empty fields are the portrait\'s to write');
+    const canon = U.canonOp(sk, 'Day 5 - Monday 3 June');
+    assert.ok(canon.result.join(' ').includes('updated with the story up to Day 5 - Monday 3 June') && canon.result.join(' ').includes('Nothing after this has happened.'));
+});
+
+const OLD_CARD = `JULES — Lead character
+
+CANON POINT
+Portrayed at the start.
+
+IDENTITY
+- 23. Painter.
+
+WHAT SHE LIKES AND WANTS
+- Being looked at.
+
+RELATIONSHIPS
+LEON
+- Now: neighbours.
+
+APPEARANCE
+- Tall.`;
+
+test('0.16.0: sections the card lacks are found, put in the template\'s order, and dropped again when nothing went in', () => {
+    const miss = U.missingKinds(OLD_CARD, 'lead');
+    assert.ok(miss.includes('fears') && miss.includes('body') && miss.includes('intimacy') && !miss.includes('likes') && !miss.includes('identity') && !miss.includes('canon'));
+    assert.ok(!U.missingKinds(OLD_CARD.replace('- 23. Painter.', '- 16. Student.'), 'lead').some(k => k === 'body' || k === 'intimacy'), 'under 18: no BODY or INTIMACY');
+    const { text, created } = U.addSections(OLD_CARD, ['body', 'fears', 'limits']);
+    assert.deepEqual(created, ['fears', 'limits', 'body']);
+    const order = U.sectionRanges(text).filter(r => r.kind !== 'preamble').map(r => r.kind);
+    assert.deepEqual(order, ['canon', 'identity', 'likes', 'fears', 'relationships', 'limits', 'appearance', 'body']);
+    assert.ok(text.includes('\nWHAT SHE FEARS AND RESENTS\n'), 'the card\'s pronoun');
+    for (const old of OLD_CARD.split('\n').filter(l => l.trim())) assert.ok(text.includes(old), `kept: ${old}`);
+    // Nothing went into FEARS: it is left out; what went in stays.
+    const filled = text.replace('\nBODY', '\nBODY\n- Slim, pale.');
+    const saved = U.finishCard(filled, { created });
+    assert.ok(!saved.includes('FEARS') && !saved.includes('LIMITS') && saved.includes('BODY\n- Slim, pale.'));
+    assert.equal(U.finishCard(OLD_CARD, { created: [] }), OLD_CARD, 'an existing card with nothing created is saved as it is');
+    assert.equal(U.sectionHeading('likes', 'THEY'), 'WHAT THEY LIKE AND WANT');
+    assert.equal(U.sectionHeading('fears', 'HE'), 'WHAT HE FEARS AND RESENTS');
+});
+
+test('0.16.0: a new card is saved without empty sections or empty field lines', () => {
+    const sk = U.skeletonCard('Maya', 'Leon').replace('- Now:', '- Now: neighbours since the move.').replace('\nIDENTITY\n', '\nIDENTITY\n- 30. Nurse.\n');
+    const saved = U.finishCard(sk, { all: true });
+    assert.ok(saved.includes('IDENTITY\n- 30. Nurse.') && saved.includes('LEON\n- Now: neighbours since the move.'));
+    assert.ok(!saved.includes('- Wants:') && !saved.includes('- Shared history:') && !saved.includes('PERSONALITY'), 'empty fields and sections go');
+    assert.ok(saved.includes('CANON POINT'), 'CANON POINT stays');
+    assert.ok(!/\n\n\n/.test(saved));
+    const withItems = U.finishCard(sk.replace('- Shared history:', '- Shared history:\n  - Day 2 - Sunday 18 May: met in the hall.'), { all: true });
+    assert.ok(withItems.includes('- Shared history:\n  - Day 2'), 'a label with items under it stays');
+});
+
+test('0.16.0: the fill step gets the v13 template word for word, minus the listed parts and the other tiers', async () => {
+    const { CARD_TEMPLATE } = await import('../template.js');
+    const t = U.fillTemplate('lead');
+    assert.ok(t.includes('Lead — carries plot') && !t.includes('Supporting — recurring') && !t.includes('Minor — appears occasionally'));
+    assert.ok(!t.includes('MANNERISMS — now part of SMALL HABITS') && !t.includes('When trimming a card, cut lines') && !t.includes('Character-specific sections —') && !t.includes('Sections are chosen per character'));
+    // Every line that is sent is the template's own, word for word.
+    const own = new Set(CARD_TEMPLATE.split('\n'));
+    for (const line of t.split('\n').filter(x => x.trim())) assert.ok(own.has(line), line.slice(0, 60));
+    const sys = U.fillSystemPrompt('Maya', 'Leon');
+    assert.ok(sys.includes(t), 'sent as it is');
+    assert.ok(/made up/.test(sys) && sys.includes('Leon'));
+});
+
+test('0.16.0: the fill plan runs the facts first, then the rest side by side, only for the sections asked', () => {
+    assert.deepEqual(U.fillPlan(U.LEAD_KINDS)[0], [['identity', 'history', 'knowledge', 'relationships']]);
+    assert.equal(U.fillPlan(U.LEAD_KINDS)[1].length, 5);
+    assert.deepEqual(U.fillPlan(['fears', 'body']), [[['fears'], ['body']]]);
+    assert.deepEqual(U.fillPlan([]), []);
+    const covered = U.fillPlan(U.LEAD_KINDS).flat(2).sort();
+    assert.deepEqual(covered, U.LEAD_KINDS.slice().sort(), 'every lead section is in one part');
+});
+
+test('0.16.0: fill replies become add changes marked made up or from the chat; lines about the player are dropped', () => {
+    const sk = U.skeletonCard('Maya', 'Leon');
+    const reply = '<section name="PERSONALITY">\n<line source="L2">1. Alone: paints.</line>\n<line source="made up">2. With Leon she is soft.</line>\n<line source="made up">3. With strangers: polite.</line>\n</section>'
+        + '<section name="SPEECH AND VOICE"><line source="#12">(Teased) "Oh... stop."</line></section>'
+        + '<section name="RELATIONSHIPS"><line source="made up">DANA (her sister)</line><line source="made up">- Now: they talk on Sundays.</line><line source="made up">- Wants: her to come home.</line></section>'
+        + '<section name="GOALS"><line source="made up">- Not asked for.</line></section>';
+    const { ops, dropped } = U.parseFill(reply, sk, { kinds: ['personality', 'speech', 'relationships'], personaNames: ['Leon'] });
+    const by = k => ops.filter(o => o.fillKind === k);
+    assert.deepEqual(by('personality').map(o => [o.madeUp, o.text]), [[false, '1. Alone: paints.'], [true, '3. With strangers: polite.']]);
+    assert.equal(by('personality')[0].sourceText, 'L2');
+    assert.equal(dropped.length, 1, 'the line naming Leon');
+    assert.deepEqual(by('speech').map(o => [o.madeUp, o.sourceText]), [[false, '#12 (Teased) "Oh... stop."']]);
+    assert.equal(by('relationships').length, 1, 'a new entry is one change');
+    assert.equal(by('relationships')[0].text, 'DANA (her sister)\n- Now: they talk on Sundays.\n- Wants: her to come home.');
+    assert.ok(!ops.some(o => o.fillKind === 'goals'), 'sections not asked for are ignored');
+    assert.ok(ops.every(o => o.source === 'fill' && o.type === 'add'));
+    // Placed after the section's last line, its layout kept.
+    const placed = U.resolveOps(sk, ops.map((o, i) => ({ ...o, id: i + 1 })), U.updatableRanges(sk));
+    const after = U.applyOps(sk, placed);
+    assert.ok(after.includes('- Shared history:\nDANA (her sister)\n- Now: they talk on Sundays.') || after.includes('- Shared history:\n\nDANA (her sister)\n- Now: they talk on Sundays.'), after.slice(after.indexOf('RELATIONSHIPS'), after.indexOf('RELATIONSHIPS') + 200));
+});
+
+test('0.16.0: a made-up line skips only the source and quote checks; the other code checks still run', () => {
+    const base = { type: 'add', line: 4, text: '- Paints at night since Day 39 - Saturday 21 June, 3 PM.', source: 'fill', sourceText: '' };
+    const made = srcOp({ ...base, madeUp: true });
+    const w = U.opWarnings(made, { src: SRC });
+    assert.ok(!w.problems.some(p => p.startsWith('No source quoted') || p.includes('quotes a message')), w.problems.join(' | '));
+    assert.ok(w.problems.some(p => /clock time/i.test(p)) || w.warnings.some(p => /clock time/i.test(p)), 'clock times are still caught');
+    const sourced = srcOp({ ...base, madeUp: false });
+    assert.ok(U.opWarnings(sourced, { src: SRC }).problems.some(p => p.startsWith('No source quoted')), 'a fill line that claims the chat needs its source');
+    const quote = srcOp({ type: 'add', line: 4, text: '- Says "nobody paints like me" when drunk.', source: 'fill', sourceText: '', madeUp: true });
+    assert.ok(!U.opWarnings(quote, { src: SRC }).problems.some(p => /quote/i.test(p) && /not in|story|message/i.test(p)), 'a made-up quote is not looked for in the chat');
+    assert.ok(U.opsCheckSystemPrompt('Leon').includes('A change marked MADE UP was written on purpose where the story is silent'));
+    assert.ok(U.describeOp({ ...made, id: 1 }).includes('MADE UP'));
+});
+
+test('0.16.0: the v13 whole-card checks find quotes, "always", "clever" and dashes', () => {
+    const card = 'X — Lead character\n\nLIMITS\n- Called a toy: she says "you don\'t get to call me that" and leaves.\n\nSMALL HABITS\n- Always hums when she paints.\n\nSPEECH AND VOICE\nShort lines.\n1. (Teased) "I—no, stop."\n\nPERSONALITY\n1. Alone: drops a cutting one-liner.\n';
+    const kinds = U.cardLint(card).map(e => e.kind);
+    for (const k of ['quoted', 'always', 'dash', 'clever']) assert.ok(kinds.includes(k), k);
+    assert.ok(!U.cardLint('X — Lead character\n\nSMALL HABITS\n- Hums when she paints.\n').some(e => ['quoted', 'always', 'dash', 'clever'].includes(e.kind)));
+});
+
+test('0.16.0: condition B: whole-card findings on the author\'s own lines are only listed; lines the Updater wrote go to the fix step', async () => {
+    const lines = ['X', '- Always hums.', '- Always sings (written by an update).'];
+    const original = U.originalLineSet('X\n- Always hums.');
+    const { listed, carried } = U.splitByAuthor([{ index: 1, kind: 'always' }, { index: 2, kind: 'always' }], lines, original);
+    assert.deepEqual(listed.map(e => e.index), [1]);
+    assert.deepEqual(carried.map(e => e.index), [2]);
+    assert.deepEqual(U.splitByAuthor([{ index: 1 }], lines, null).carried.length, 1, 'no known original: the Updater may fix');
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes('splitByAuthor('), 'codeCheck routes through it');
+});
+

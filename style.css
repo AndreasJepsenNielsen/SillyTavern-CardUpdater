@@ -226,3 +226,25 @@
     padding-left: 6px;
     margin: 2px 0;
 }
+
+/* (0.16.0) Where a line comes from: made up by the fill step, or quoting the chat. */
+.card-updater .cu-badge,
+.card-updater-window .cu-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 6px;
+    border-radius: 8px;
+    font-size: 0.8em;
+    font-weight: normal;
+    vertical-align: middle;
+}
+.card-updater .cu-madeup,
+.card-updater-window .cu-madeup {
+    background: rgba(200, 140, 40, 0.25);
+    border: 1px solid rgba(200, 140, 40, 0.6);
+}
+.card-updater .cu-fromchat,
+.card-updater-window .cu-fromchat {
+    background: rgba(60, 150, 90, 0.2);
+    border: 1px solid rgba(60, 150, 90, 0.55);
+}

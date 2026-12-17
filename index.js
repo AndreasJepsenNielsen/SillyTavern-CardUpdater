@@ -11,19 +11,18 @@ import {
     numberCard, sectionSpans, parseOps, resolveOps, applyOps, normalizeLogLines, opsCheckSystemPrompt, opsCheckUserPrompt,
     parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet, checkLogLines, retellings, unreferencedHistory,
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
-    canonOp, uncardedPeople, spokenLines, cardOutline, newCardSystemPrompt, newCardUserPrompt, newCardCheckSystemPrompt,
-    newCardCheckUserPrompt, parseCardCheck, newCardFixUserPrompt, parseNewCard, newCardWarnings,
+    canonOp, uncardedPeople, spokenLines, identityAge, skeletonCard, addSections, missingKinds, finishCard, fillPlan,
+    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
     cardLint, relatedLines, sizeCandidates, cutSystemPrompt, cutUserPrompt, parseCuts, verifyCuts, changeDayOf, holdsVerified,
     describeOp, thinkingLeash, STEP_TOKENS, cutFlagged, expandSource, numberSome,
 } from './updater.js';
-import { CARD_TEMPLATE } from './template.js';
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.15.18'; // keep in step with manifest.json
+const VERSION = '0.16.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -53,7 +52,6 @@ const DEFAULTS = Object.freeze({
     firstRunMessages: 0, // without a Summaryception summary, the first run reads the last N messages (0 = all)
     sections: Object.fromEntries(UPDATABLE.map(([k]) => [k, true])),
     copiedFromSummaryception: false,
-    cardTemplate: '', // template for new cards; empty = the built-in v12
     cardsAtOnce: 3, // cards drafted side by side (0.14.0)
     fastestProvider: true, // OpenRouter: provider.sort "throughput" (0.14.0)
     testMode: false, // every step capped at 8,000 tokens; the first cap hit stops the run (0.15.0)
@@ -309,7 +307,7 @@ function planCard(card, read = {}) {
         log = { coveredTo: start.from - 1, lines: kept, applied: kept.length };
     }
     const since = log && Number.isInteger(log.coveredTo) ? log.coveredTo : null;
-    const { items, end } = storyItems(c.chat, c.chatMetadata?.summaryception, { userName: c.name1, since, firstRunMessages: Number(s.firstRunMessages) || 0 });
+    const { items, end } = storyItems(c.chat, c.chatMetadata?.summaryception, { userName: c.name1, since, firstRunMessages: read.all ? 0 : Number(s.firstRunMessages) || 0 });
     const kept = filterForCharacter(items, card.names);
     const chunks = chunkItems(kept, CHUNK_CHARS);
     const pending = log ? log.lines.length - (log.applied || 0) : 0;
@@ -454,7 +452,7 @@ async function openUpdater() {
         <div class="cu-row cu-buttons"><div class="menu_button cu-select-story">Select everyone in the story</div><div class="menu_button cu-select-none">Clear</div></div>
         <div class="cu-cards"></div>
         <details class="cu-newcards"><summary><b>New cards</b>: people in the story without a card</summary>
-            <div class="cu-muted">People who speak on screen or have an NPC agenda row, with no card in the lorebook above. A new card is written from the story only (nothing invented), checked, and saved as a new entry with the same lorebook settings as your other cards.</div>
+            <div class="cu-muted">People who speak on screen or have an NPC agenda row, with no card in the lorebook above. A new card is a full lead card, 4,000 to 5,000 tokens: what the story shows goes in with its quote, and where the story is silent the rest is made up to fit (marked "made up" in the review). It goes through the same checks and review as an update, and is saved as a new entry with the same lorebook settings as your other cards.</div>
             <div class="cu-people"></div>
             <div class="cu-row"><input class="text_pole cu-newname" type="text" placeholder="Someone else: their name as the story writes it"><div class="menu_button cu-addname">Add</div></div>
             <div class="cu-row cu-buttons"><div class="menu_button cu-newdraft">Draft new cards</div></div>
@@ -622,10 +620,12 @@ async function openUpdater() {
         root.find('.cu-stop').show();
         const v = String(worldSel.val());
         const worlds = v === '__active__' ? active : [v];
+        // (0.16.0) A new card goes through the same pipeline as an update, from a skeleton built in code.
+        const target = cards.find(cd => worlds.includes(cd.world))?.world || worlds[0];
         for (let i = 0; i < chosen.length; i++) {
             if (stopAfter || abort.signal.aborted) break;
             const block = $('<div class="cu-result"></div>').appendTo(root.find('.cu-results'));
-            await runNewCard(chosen[i], worlds, cards, s, block, root.find('.cu-status'), abort.signal, `${i + 1}/${chosen.length}`);
+            await runCard(newCardTarget(chosen[i], target, worlds), LEAD_KINDS, { choice: 'continue', all: true }, s, block, root.find('.cu-status'), abort.signal, `${i + 1}/${chosen.length}`);
         }
         running = false;
         root.find('.cu-draft, .cu-tighten, .cu-newdraft').removeClass('disabled');
@@ -682,6 +682,102 @@ function cardHead(card, extra = '') {
     return `<div class="cu-card-title">${esc(card.title)} <span class="cu-muted">${esc(card.world)}${extra ? ` · ${esc(extra)}` : ''}</span></div>`;
 }
 
+/** (0.16.0) The lorebooks' entries that aren't character cards (places, groups, the setting), for the fill step. */
+async function worldText(worlds, maxChars = 24000) {
+    const c = ctx();
+    const out = [];
+    let size = 0;
+    for (const world of worlds) {
+        let data;
+        try {
+            data = await c.loadWorldInfo(world);
+        } catch {
+            continue;
+        }
+        for (const e of Object.values(data?.entries || {})) {
+            if (!e || e.disable || typeof e.content !== 'string' || !e.content.trim() || looksLikeCard(e.content)) continue;
+            const t = `# ${String(e.comment || (e.key || [])[0] || 'Entry')}\n${e.content.trim()}`;
+            if (size + t.length > maxChars) continue;
+            out.push(t);
+            size += t.length;
+        }
+    }
+    return out.join('\n\n');
+}
+
+/** (0.16.0) Lines of the other character cards that name this character, for the fill step. */
+async function otherCardLines(worlds, card, max = 80) {
+    const c = ctx();
+    const out = [];
+    for (const world of worlds) {
+        let data;
+        try {
+            data = await c.loadWorldInfo(world);
+        } catch {
+            continue;
+        }
+        for (const [uid, e] of Object.entries(data?.entries || {})) {
+            if (!e || typeof e.content !== 'string' || !looksLikeCard(e.content) || (world === card.world && String(uid) === String(card.uid))) continue;
+            const who = String(e.comment || (e.key || [])[0] || `Entry ${uid}`);
+            for (const l of e.content.split(/\r?\n/)) if (l.trim() && mentionsAny(l, card.names)) out.push(`${who}: ${l.trim()}`);
+        }
+    }
+    return out.slice(0, max);
+}
+
+/**
+ * (0.16.0) The fill step: the sections in kinds, written in waves (the facts first, then the rest side by side,
+ * each reading what came before), as changes marked made up where the story is silent.
+ * @returns {Promise<{ops: object[], dropped: object[], raws: [string, string][], failedParts: number}>}
+ */
+async function runFill(job, base, { card, kinds, s, signal, calls, progress, personaNames }) {
+    const c = ctx();
+    const worlds = card.worlds || [card.world];
+    const [world, otherCards] = await Promise.all([worldText(worlds), otherCardLines(worlds, card)]);
+    const lines = spokenLines(c.chat, card.names, 60, { numbers: true });
+    let placed = base.filter(o => !o.invalid);
+    const ops = [];
+    const dropped = [];
+    const raws = [];
+    let failedParts = 0;
+    let nextId = 100000;
+    for (const wave of fillPlan(kinds)) {
+        const after = cardAfter(job.content, placed);
+        const age = identityAge(after.text);
+        const adult = !(age !== null && age < 18);
+        const parts = wave.map(p => (adult ? p : p.filter(k => k !== 'body' && k !== 'intimacy'))).filter(p => p.length);
+        const got = await Promise.allSettled(parts.map(part => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult }), fillUserPrompt({
+            name: card.title, card: after.text, kinds: part, others: kinds.filter(k => !part.includes(k)), log: job.log,
+            lines: part.includes('speech') || part.includes('personality') ? lines : [], world, otherCards,
+            days: job.days, storyDate: job.storyDate,
+            size: fillBudget(part, kinds, { cardTokens: approxTokens(after.text.length), target: card.virtual ? 4500 : 0, tier: job.tier.tier }),
+        }), {
+            signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fill',
+            stepLabel: `fill (${part.map(k => sectionHeading(k).toLowerCase()).join(', ')})`, calls, onProgress: progress('writing the sections the story is silent on'),
+        })));
+        if (signal?.aborted) throw got.find(g => g.status === 'rejected')?.reason || new Error('Cancelled.');
+        const found = [];
+        got.forEach((g, k) => {
+            if (g.status !== 'fulfilled') {
+                failedParts++;
+                console.warn(LOG, 'a fill request failed; the other parts are kept', g.reason);
+                return;
+            }
+            raws.push([`Fill reply (${parts[k].map(x => sectionHeading(x).toLowerCase()).join(', ')})`, g.value]);
+            const parsedFill = parseFill(g.value, job.content, { kinds: parts[k], personaNames });
+            dropped.push(...parsedFill.dropped);
+            found.push(...parsedFill.ops);
+        });
+        for (const o of found) {
+            o.id = nextId++;
+            if (!o.madeUp && !/^#\d+/.test(o.sourceText)) o.sourceText = expandSource(o.sourceText, job.log);
+        }
+        ops.push(...found);
+        placed = resolveOps(job.content, [...placed, ...found], job.ranges, { dates: job.dates }).filter(o => !o.invalid);
+    }
+    return { ops, dropped, raws, failedParts };
+}
+
 async function runCard(card, kinds, read, s, block, status, signal, counter, relog = false) {
     const c = ctx();
     // (0.15.0) This card's own stop: the window's Stop, or in test mode the first request that hits the cap.
@@ -697,17 +793,26 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     signal = ctl.signal;
     const started = Date.now();
     const elapsed = () => `${Math.round((Date.now() - started) / 1000)} s`;
-    const content = await readEntry(card.world, card.uid);
-    if (content === null) {
+    // (0.16.0) A new character's card starts from a skeleton built in code (card.virtual); it is saved as a new entry.
+    const readText = card.virtual ? card.skeleton : await readEntry(card.world, card.uid);
+    if (readText === null) {
         block.html(`${cardHead(card)}<div class="cu-warn">Entry not found.</div>`);
         return;
     }
-    const ranges = updatableRanges(content, new Set(kinds));
+    // (0.16.0) The sections the card's tier has and the card lacks get an empty heading here; the fill step writes
+    // them, and one that gets nothing is left out when the card is saved.
+    const tier0 = cardTier(getOriginal(`${card.world}|${card.uid}`) ?? readText, s.cardLimit);
+    const created = card.virtual ? [] : missingKinds(readText, tier0.tier);
+    const content = created.length ? addSections(readText, created).text : readText;
+    card.readText = readText;
+    card.created = created;
+    const fillKinds = card.virtual ? LEAD_KINDS.slice() : created.slice();
+    const ranges = updatableRanges(content, new Set([...kinds, ...fillKinds]));
     if (!ranges.length) {
         block.html(`${cardHead(card)}<div class="cu-muted">This card has none of the ticked sections.</div>`);
         return;
     }
-    const edited = await syncBaseline(`${card.world}|${card.uid}`, content);
+    const edited = card.virtual ? null : await syncBaseline(`${card.world}|${card.uid}`, readText);
     const calls = []; // every request of this run, for the run report (0.14.0)
     const started0 = Date.now();
 
@@ -777,8 +882,8 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     const originalText = getOriginal(plan.key) ?? content;
     // (0.13.0) A stored original that already carries an update stamp is not the author's card (a card put back by
     // hand used to become the original), so which lines are the author's isn't known: every line counts as carried over.
-    const authorKnown = !canonStamp(originalText);
-    const original = authorKnown ? originalLineSet(originalText) : new Set();
+    const authorKnown = !card.virtual && !canonStamp(originalText);
+    const original = authorKnown ? originalLineSet(getOriginal(plan.key) ?? readText) : new Set();
     const contentLines = content.split(/\r?\n/);
     for (const i of personaEntryLines(content, personaNames)) original.delete(contentLines[i].trim());
     const tier = cardTier(originalText, s.cardLimit);
@@ -793,7 +898,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         storyDate: storyDateFrom(c.chat),
         tokens: approxTokens(content.length),
         limit: tier.limit,
-        tier, original, authorKnown, calls, started: started0,
+        tier, original, authorKnown, calls, started: started0, created, fillKinds, isNew: !!card.virtual,
     };
     // Where he stands, or a term he set, in his words: every one must end up in the Knows list of his entry.
     job.stances = stanceLines(job.log);
@@ -896,6 +1001,11 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     job.src = { log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
     const raws = asks.map((a, k) => [`Update reply (${a.name === 'persona' ? `entry for ${u}` : a.name === 'history' ? `${u}'s Shared history` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, replies[k]]);
+
+    // (0.16.0) Step 2d, side by side with 2b and 2c: the fill step writes what a new card, or a section the card
+    // lacked, still needs, from the story first and made up where it is silent. It reads the update's lines.
+    const fillAsk = fillKinds.length ? runFill(job, ops, { card, kinds: fillKinds, s, signal, calls, progress, personaNames }).then(r => ({ r }), e => ({ e })) : null;
+    if (fillAsk) status.text(`${card.title} (${counter}): writing the sections the story is silent on…`);
 
     // Steps 2b and 2c go out side by side (0.14.0): both work from the update's changes.
     const settle = p => p.then(r => ({ r }), e => ({ e }));
@@ -1013,6 +1123,27 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         }
     }
 
+    // Step 2d, merged: the fill step's lines go after the update's, in the order it wrote them.
+    let fill = { ran: false };
+    const fillDropped = [];
+    if (fillAsk) {
+        const got = await fillAsk;
+        if (got.e) {
+            if (signal?.aborted) {
+                block.html(`${cardHead(card, elapsed())}${errorHtml('', null, signal)}`);
+                return;
+            }
+            console.error(LOG, got.e);
+            fill = { ran: true, failed: got.e?.message || String(got.e) };
+        } else {
+            raws.push(...got.r.raws);
+            const first = Math.max(0, ...ops.map(o => o.id)) + 1;
+            ops = resolveOps(content, [...ops, ...got.r.ops.map((o, k) => ({ ...o, id: first + k }))], ranges, { dates });
+            fillDropped.push(...got.r.dropped);
+            fill = { ran: true, lines: got.r.ops.length, madeUp: got.r.ops.filter(o => o.madeUp).length, failedParts: got.r.failedParts };
+        }
+    }
+
     // Day labels already on the card that are broken or disagree with the chat headers.
     const changed = new Set(ops.filter(o => !o.invalid && o.type !== 'add').map(o => o.index));
     const labelFixes = dayLabelOps(content, dates, editableRanges(content)).filter(o => !changed.has(o.line - 1));
@@ -1032,7 +1163,8 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     result.raws.unshift(...raws);
     result.sweep = sweep;
     result.portrait = portrait;
-    result.dropped.push(...yielded);
+    result.fill = fill;
+    result.dropped.push(...yielded, ...fillDropped);
 
     // Steps 4 and 5 go out side by side (0.14.0): the final read, and when a size warning fires, the cuts. Both read
     // the card with the changes that come ticked; a cut of a line the final read changes is left out.
@@ -1164,7 +1296,7 @@ function codeCheck(job, ops) {
         }
         if (!o || !('orig' in o)) continue;
         const line = contentLines[o.orig];
-        const list = job.original && job.original.has(line.trim()) ? listed : carried;
+        const list = splitByAuthor([{ index: 0 }], [line], job.original).listed.length ? listed : carried;
         const same = list.find(x => x.index === o.orig);
         if (same) {
             same.problem += ` ${e.problem}`;
@@ -1366,7 +1498,8 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         try {
             const related = new Map(live.map(o => [o.id, relatedLines(job.content, o.index)]));
             // (0.15.10) In parts of at most eight changes, side by side; the first part also checks the notebook.
-            const checkParts = live.length > CHECK_PART ? inParts(live, CHECK_PART) : [null];
+            const partSize = job.isNew ? CHECK_PART * 2 : CHECK_PART; // (0.16.0) a new card has many short lines
+            const checkParts = live.length > partSize ? inParts(live, partSize) : [null];
             const reply = await allParts(checkParts.map((part, k) => sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false, notebook: k === 0 && job.notebook.length > 0 }), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: k === 0 ? job.notebook : [], related, only: part }), {
                 signal, reasoning: s.checkThinking, step: 'check', stepLabel: checkParts.length > 1 ? `check (part ${k + 1} of ${checkParts.length})` : 'check', calls: job.calls, onProgress: progress('checking the changes'),
             })), signal);
@@ -1385,6 +1518,8 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         out.missing = [...new Set(checked.missing)];
         for (const p of checked.problems) {
             const op = live.find(o => o.id === p.id);
+            // (0.16.0) A made-up line has no source by design: "unsupported" isn't a problem for it.
+            if (op && op.madeUp && p.kind === 'unsupported') continue;
             if (op) (op.found ||= []).push({ kind: p.kind, text: p.text });
             else out.general.push(p);
         }
@@ -1514,7 +1649,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                 if (target.dropped || revisedIds.has(target.id)) continue;
                 const firstFound = [...(target.firstFound || []), ...(target.found || []), ...(target.codeProblems || []).map(t => ({ kind: 'rule', text: t }))];
                 const rev = { ...raw, id: target.id, source: target.source, fixed: round, firstFound, firstText: target.firstText ?? (target.type === 'remove' ? '' : (target.result || []).join('\n')), firstType: target.firstType ?? target.type };
-                for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine', 'lintKinds', 'lintKey', 'restsOnEnded']) if (target[k] !== undefined) rev[k] = target[k];
+                for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine', 'lintKinds', 'lintKey', 'restsOnEnded', 'madeUp', 'fillKind']) if (target[k] !== undefined) rev[k] = target[k];
                 delete rev.ref;
                 next[next.indexOf(target)] = rev;
                 revisedIds.add(target.id);
@@ -1583,7 +1718,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             let n = 0;
             for (const p of again.problems) {
                 const op = recheck.find(o => o.id === p.id);
-                if (!op) continue;
+                if (!op || (op.madeUp && p.kind === 'unsupported')) continue;
                 (op.found ||= []).push({ kind: p.kind, text: p.text });
                 n++;
             }
@@ -1764,6 +1899,11 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const portraitLine = !pt.ran ? ''
         : pt.failed ? `<div class="cu-warn">Rewriting how ${esc(card.title)} is with ${esc(ctx().name1 || 'the player character')} failed (${esc(pt.failed)}), so the other steps' changes to those lines were kept.</div>`
             : `<div class="cu-muted">How ${esc(card.title)} is with ${esc(ctx().name1 || 'the player character')}: ${pt.changes ? `${pt.changes} line${pt.changes === 1 ? '' : 's'} rewritten` : 'still right'}, from ${pt.scenes} message${pt.scenes === 1 ? '' : 's'} of the chat${pt.cut ? ' (the newest; older ones left out for length)' : ''}.</div>`;
+    // (0.16.0) The fill step, and the sections it wrote.
+    const fl = result.fill || { ran: false };
+    const fillLine = !fl.ran ? ''
+        : fl.failed ? `<div class="cu-warn">Writing the sections the story is silent on failed (${esc(fl.failed)}), so they hold only what the story gave them.</div>`
+            : `<div class="cu-muted">${job.isNew ? `New card for ${esc(card.title)}, written as a lead` : `Sections ${esc(card.title)}'s card lacked, created: ${esc((job.created || []).map(k => sectionHeading(k)).join(', '))}`}: ${fl.lines} line${fl.lines === 1 ? '' : 's'} from the fill step, ${fl.madeUp} of them made up where the story is silent (marked "made up"; lines marked "from the chat" quote the story).${fl.failedParts ? ` ${fl.failedParts} of its requests failed, so some sections may be short.` : ''} A section that gets nothing is left out when you save.</div>`;
     const co = result.coherence || { ran: false };
     const coherenceLine = !co.ran ? ''
         : co.failed ? `<div class="cu-warn">The final read of the card failed (${esc(co.failed)}), so read the card over for lines that clash.</div>`
@@ -1772,7 +1912,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const cutsLine = !cu.ran ? ''
         : cu.failed ? `<div class="cu-warn">Choosing cuts for size failed (${esc(cu.failed)}); the card is still over its warning.</div>`
             : `<div class="cu-muted">Over its size: ${cu.cut ? `${cu.cut} line${cu.cut === 1 ? '' : 's'} cut (ticked, marked "Cut for size"), ≈${cu.before.toLocaleString()} → ≈${cu.after.toLocaleString()} tokens` : cu.candidates ? 'nothing among the candidates could go without losing a fact' : 'no line qualifies to be cut (every history beat is referred to, and nothing repeats another section)'}.</div>`;
-    const head = cardHead(card, tookText()) + editedNote(edited) + authorLine + sweepLine + portraitLine + coherenceLine + cutsLine + checkLine + gateLine + requestsLine(job) + missingHtml + outdatedHtml;
+    const head = cardHead(card, tookText()) + editedNote(edited) + authorLine + fillLine + sweepLine + portraitLine + coherenceLine + cutsLine + checkLine + gateLine + requestsLine(job) + missingHtml + outdatedHtml;
     const real = items.filter(it => it.op.kind !== 'canon');
 
     const markDone = async () => {
@@ -1867,6 +2007,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'gate') notes.push(op.gateKind === 'move' || op.gateKind === 'moved' ? 'Moved by the gate: the same line, word for word, in date order.' : `${op.reason || 'Cut by the gate.'} Only the flagged words are cut; untick it to keep the line as it was.`);
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
+            if (op.source === 'fill') notes.push(op.madeUp ? 'Made up: the story is silent here, so this was written to fill the card. Only the quote check is skipped for it.' : 'From the story: written by the fill step from the lines in its source.');
             if (op.indentFit) notes.push('Indented like the first item of its list.');
             if (op.numberFit) notes.push('Kept the line\'s number.');
             if (op.coherence) notes.push(`Tidied in the final read of the card${op.coherence.reason ? `: ${op.coherence.reason}` : '.'}`);
@@ -1875,7 +2016,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             const canEdit = !op.invalid && (op.type !== 'remove' || (op.source === 'gate' && op.gateKind !== 'move'));
             const editText = op.type === 'remove' ? String(op.oldLine ?? '') : op.result.join('\n');
             html += `<div class="cu-item${op.invalid ? ' cu-invalid' : ''}${it.blocked ? ' cu-blocked' : ''}">
-                <label class="checkbox_label"><input type="checkbox" data-accept="${i}"${it.accept && !it.blocked ? ' checked' : ''}${op.invalid || it.blocked ? ' disabled' : ''}${lockedNote}><b>${it.blocked ? 'Blocked: ' : ''}${esc(opHead(op))}</b></label>
+                <label class="checkbox_label"><input type="checkbox" data-accept="${i}"${it.accept && !it.blocked ? ' checked' : ''}${op.invalid || it.blocked ? ' disabled' : ''}${lockedNote}><b>${it.blocked ? 'Blocked: ' : ''}${esc(opHead(op))}</b>${op.madeUp ? ' <span class="cu-badge cu-madeup">made up</span>' : op.type !== 'remove' && /#\d+/.test(op.sourceText || '') ? ' <span class="cu-badge cu-fromchat">from the chat</span>' : ''}</label>
                 ${op.sourceText ? `<div class="cu-muted cu-source"><b>Source:</b> ${esc(op.sourceText)}</div>` : ''}
                 ${op.reason && op.source !== 'gate' ? `<div class="cu-muted">${esc(op.reason)}</div>` : ''}
                 ${notes.map(n => `<div class="cu-muted">${esc(n)}</div>`).join('')}
@@ -2046,14 +2187,17 @@ async function saveOps(card, content, items, storyDate, block, logInfo) {
         toastr.info('Tick at least one change to save.', 'Card Updater');
         return;
     }
+    if (card.virtual) return saveNewCard(card, content, chosen, storyDate, block, logInfo);
     try {
         const current = await readEntry(card.world, card.uid);
-        if (current !== content) {
+        const base = card.readText ?? content;
+        if (current !== base) {
             toastr.warning(`${card.title} was changed since it was drafted. Draft it again.`, 'Card Updater');
             return;
         }
-        const updated = applyOps(content, chosen);
-        await keepVersion(card, content, storyDate);
+        // (0.16.0) A section created for this update that got nothing ticked is left out.
+        const updated = finishCard(applyOps(content, chosen), { created: card.created || [] });
+        await keepVersion(card, base, storyDate);
         await writeEntry(card.world, card.uid, updated);
         chatStore().saved[`${card.world}|${card.uid}`] = String(stringHash(updated));
         const log = logInfo ? getLog(logInfo.key) : null;
@@ -2071,7 +2215,52 @@ async function saveOps(card, content, items, storyDate, block, logInfo) {
     }
 }
 
+/**
+ * (0.16.0) Saves a new character's card as a new lorebook entry, with the settings of a card already in that
+ * lorebook. Its log moves to the new entry, so later updates continue from it.
+ */
+async function saveNewCard(card, content, chosen, storyDate, block, logInfo) {
+    const c = ctx();
+    try {
+        const text = finishCard(applyOps(content, chosen), { all: true });
+        if (!looksLikeCard(text)) toastr.warning('This doesn\'t look like a card to Card Slicer (it needs sections such as PERSONALITY and SPEECH AND VOICE).', 'Card Updater');
+        const oldKey = `${card.world}|${card.uid}`;
+        const uid = await createEntry(card.world, { comment: card.title, keys: card.keys || [card.title], content: text });
+        const key = `${card.world}|${uid}`;
+        const st = chatStore();
+        if (st.logs[oldKey]) {
+            st.logs[key] = st.logs[oldKey];
+            delete st.logs[oldKey];
+        }
+        if (st.logs[key] && logInfo) st.logs[key].applied = Math.max(st.logs[key].applied || 0, logInfo.appliedTo);
+        st.saved[key] = String(stringHash(text));
+        markSaved(key, text, storyDate);
+        await c.saveMetadata();
+        card.uid = String(uid);
+        card.virtual = false;
+        const n = chosen.filter(op => op.kind !== 'canon').length;
+        block.find('.cu-save').replaceWith(`<div class="cu-ok">Saved to ${esc(card.world)} as a new entry, "${esc(card.title)}" (${n} line${n === 1 ? '' : 's'}). Later updates continue from its log.</div>`);
+        block.find('.cu-mark').remove();
+        block.find('.cu-item input, .cu-item textarea').prop('disabled', true);
+        toastr.success(`${card.title} added to ${card.world}.`, 'Card Updater');
+    } catch (err) {
+        console.error(LOG, err);
+        toastr.error(`Saving failed: ${err?.message || err}`, 'Card Updater');
+    }
+}
+
 // ---------------------------------------------------------------- new cards
+
+/** (0.16.0) A person without a card, as the card the update pipeline starts from: a lead skeleton, not yet saved. */
+function newCardTarget(person, world, worlds) {
+    const c = ctx();
+    const names = [...new Set([...(person.forms || [person.name]).flatMap(f => nameVariants(f)), person.name])];
+    const keys = [...new Set([person.name, ...(person.forms || []), ...nameVariants(person.name)])];
+    return {
+        virtual: true, world, worlds, uid: `new:${person.name}`, title: person.name, names, keys, tokens: 0,
+        skeleton: skeletonCard(person.name, c.name1 || ''),
+    };
+}
 
 /** A lorebook entry with nothing in it, for a lorebook that has no card to copy settings from. */
 const ENTRY_DEFAULTS = Object.freeze({
@@ -2097,189 +2286,6 @@ async function createEntry(world, { comment, keys, content }) {
         c.reloadWorldInfoEditor?.(world, false);
     } catch { /* editor not open */ }
     return String(uid);
-}
-
-async function runNewCard(person, worlds, cards, s, block, status, signal, counter) {
-    const c = ctx();
-    const started = Date.now();
-    const elapsed = () => `${Math.round((Date.now() - started) / 1000)} s`;
-    const head = (extra = '') => `<div class="cu-card-title">New card: ${esc(person.name)} <span class="cu-muted">${esc(extra)}</span></div>`;
-    const names = [...new Set([...(person.forms || [person.name]).flatMap(f => nameVariants(f)), person.name])];
-    const dates = storyDates(c.chat);
-    const storyDate = storyDateFrom(c.chat);
-    const progress = what => ({ contentChars, reasoningChars }) => status.text(`${person.name} (${counter}): ${what}… ${elapsed()} · thinking ${reasoningChars.toLocaleString()} chars · writing ${contentChars.toLocaleString()} chars`);
-
-    // Step 1: everything the story has on them, as a log.
-    const { items, end } = storyItems(c.chat, c.chatMetadata?.summaryception, { userName: c.name1 });
-    const chunks = chunkItems(filterForCharacter(items, names), CHUNK_CHARS);
-    const log = [];
-    if (chunks.length) {
-        let done = 0;
-        const show = () => status.text(`${person.name} (${counter}): reading the story, ${done} of ${chunks.length} part${chunks.length === 1 ? '' : 's'} done… ${elapsed()}`);
-        show();
-        const tick = setInterval(show, 1000);
-        const sys = logSystemPrompt(person.name, c.name1);
-        try {
-            const parts = await runPool(chunks.map(chunk => async () => {
-                const firstMsg = chunk.items.find(x => x.kind === 'message' || x.from >= 0);
-                const lastDate = firstMsg && firstMsg.from > 0 ? storyDateFrom(c.chat, firstMsg.from - 1) : '';
-                const reply = await sendWithRetry(s, sys, logUserPrompt({ name: person.name, names, text: chunk.text, lastDate }), { signal, reasoning: s.logThinking });
-                done++;
-                return checkLogLines(parseLog(reply), chunk.items);
-            }), PARALLEL);
-            for (const p of parts) log.push(...p);
-        } catch (err) {
-            clearInterval(tick);
-            console.error(LOG, err);
-            block.html(`${head(elapsed())}${errorHtml('Reading the story failed', err, signal)}`);
-            return;
-        }
-        clearInterval(tick);
-    }
-    const job = {
-        name: person.name, forms: person.forms || [person.name], count: person.count || 0,
-        firstDate: Number.isInteger(person.first) ? storyDateFrom(c.chat, person.first) : '',
-        lastDate: Number.isInteger(person.last) ? storyDateFrom(c.chat, person.last) : '',
-        log: normalizeLogLines(log, dates),
-        lines: spokenLines(c.chat, names),
-        notebook: notebookLines(c.chat, names),
-        trackers: trackerLines(c.chat, names),
-        storyDate, days: storyDaysNote(dates),
-        outline: '',
-    };
-    if (!job.log.length && !job.lines.length && !job.notebook.length) {
-        block.html(`${head(elapsed())}<div class="cu-warn">The story has nothing on ${esc(person.name)} under that name, so there is nothing to write a card from.</div>`);
-        return;
-    }
-    const sibling = cards.find(card => worlds.includes(card.world));
-    if (sibling) {
-        try {
-            job.outline = cardOutline(await readEntry(sibling.world, sibling.uid) || '');
-        } catch { /* layout is a help, not a must */ }
-    }
-
-    // Step 2: write the card.
-    const template = String(s.cardTemplate || '').trim() || CARD_TEMPLATE;
-    const system = newCardSystemPrompt(c.name1, template);
-    status.text(`${person.name} (${counter}): writing the card…`);
-    const raws = [];
-    let drafted;
-    try {
-        const reply = await sendWithRetry(s, system, newCardUserPrompt(job), {
-            signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('writing the card'),
-            onRetry: () => status.text(`${person.name} (${counter}): the model got stuck, trying once more…`),
-        });
-        raws.push(['Model reply', reply]);
-        drafted = parseNewCard(reply);
-    } catch (err) {
-        console.error(LOG, err);
-        block.html(`${head(elapsed())}${errorHtml('Writing the card failed', err, signal)}${logDetails(job.log)}`);
-        return;
-    }
-    if (!drafted.card) {
-        block.html(`${head(elapsed())}<div class="cu-warn">The reply had no card in it.</div>${raws.map(([l, t]) => `<details><summary>${esc(l)}</summary><pre class="cu-pre">${esc(t)}</pre></details>`).join('')}`);
-        return;
-    }
-    const stamp = text => {
-        const op = canonOp(text, storyDate);
-        return op ? applyOps(text, [op]) : text;
-    };
-    let card = stamp(drafted.card);
-    let tier = drafted.tier;
-
-    // Step 3: check it against the story, and fix what the check finds.
-    const check = { ran: false };
-    if (s.checkDrafts) {
-        status.text(`${person.name} (${counter}): checking the card…`);
-        try {
-            const reply = await sendWithRetry(s, newCardCheckSystemPrompt(c.name1), newCardCheckUserPrompt({ ...job, card }), { signal, reasoning: s.checkThinking, onProgress: progress('checking the card') });
-            raws.push(['Check reply', reply]);
-            const found = parseCardCheck(reply);
-            Object.assign(check, found === null ? { ran: true, failed: 'The check reply could not be read.' } : { ran: true, problems: found });
-        } catch (err) {
-            if (signal?.aborted) {
-                block.html(`${head()}<div class="cu-warn">Cancelled.</div>`);
-                return;
-            }
-            Object.assign(check, { ran: true, failed: err?.message || String(err) });
-        }
-        if (check.problems?.length && s.fixDrafts) {
-            status.text(`${person.name} (${counter}): fixing ${check.problems.length} problem${check.problems.length === 1 ? '' : 's'}…`);
-            try {
-                const reply = await sendWithRetry(s, system, newCardFixUserPrompt(job, card, check.problems), { signal, reasoning: s.updateThinking, model: s.updateModel, onProgress: progress('fixing the card') });
-                raws.push(['Fix reply', reply]);
-                const fixed = parseNewCard(reply);
-                if (fixed.card) {
-                    card = stamp(fixed.card);
-                    tier = fixed.tier || tier;
-                    check.fixed = true;
-                }
-            } catch (err) {
-                if (signal?.aborted) {
-                    block.html(`${head()}<div class="cu-warn">Cancelled.</div>`);
-                    return;
-                }
-                check.fixFailed = err?.message || String(err);
-            }
-        }
-    }
-    renderNewCard(person, job, { card, tier, check, raws, worlds, end, log: job.log }, block, elapsed());
-}
-
-const PROBLEM_TEXT = { unsupported: 'Not in the story', wrong: 'Wrong', missing: 'Missing', rule: 'Breaks a template rule' };
-
-function renderNewCard(person, job, draft, block, took) {
-    const c = ctx();
-    const personaNames = nameVariants(c.name1 || '');
-    const allWorlds = c.getWorldInfoNames ? c.getWorldInfoNames() : draft.worlds;
-    const keys = [...new Set([person.name, ...(person.forms || []), ...nameVariants(person.name)])];
-    const checkLine = !draft.check.ran ? ''
-        : draft.check.failed ? `<div class="cu-warn">The check failed (${esc(draft.check.failed)}), so read the card carefully.</div>`
-            : !draft.check.problems.length ? '<div class="cu-ok">Check: nothing invented, wrong or missing.</div>'
-                : `<div class="${draft.check.fixed ? 'cu-muted' : 'cu-warn'}">Check: ${draft.check.problems.length} problem${draft.check.problems.length === 1 ? '' : 's'}${draft.check.fixed ? ', sent back and fixed:' : draft.check.fixFailed ? `; fixing failed (${esc(draft.check.fixFailed)}):` : ':'}</div>${draft.check.problems.map(p => `<div class="${draft.check.fixed ? 'cu-muted' : 'cu-warn'}">• ${esc(PROBLEM_TEXT[p.kind] || p.kind)}: ${esc(p.text.slice(0, 300))}</div>`).join('')}`;
-    const tail = `${logDetails(draft.log)}${job.lines.length ? `<details><summary>Their lines used (${job.lines.length})</summary><pre class="cu-pre">${esc(job.lines.join('\n'))}</pre></details>` : ''}${job.notebook.length ? `<details><summary>Notebook lines used (${job.notebook.length})</summary><pre class="cu-pre">${esc(job.notebook.join('\n'))}</pre></details>` : ''}${draft.raws.map(([l, t]) => `<details><summary>${esc(l)}</summary><pre class="cu-pre">${esc(t)}</pre></details>`).join('')}`;
-    const warnHtml = text => newCardWarnings(text, { tier: draft.tier, personaNames }).map(w => `<div class="cu-warn">${esc(w)}</div>`).join('');
-    const size = text => `<div class="cu-muted">${draft.tier ? `${draft.tier.charAt(0).toUpperCase()}${draft.tier.slice(1)} character · ` : ''}about ${approxTokens(text.length).toLocaleString()} tokens.</div>`;
-    block.html(`<div class="cu-card-title">New card: ${esc(person.name)} <span class="cu-muted">${esc(took)}</span></div>
-        ${checkLine}
-        <div class="cu-newwarn">${warnHtml(draft.card)}</div>
-        <div class="cu-newsize">${size(draft.card)}</div>
-        <textarea class="text_pole cu-edit cu-newtext" rows="22">${esc(draft.card)}</textarea>
-        <div class="cu-grid cu-newmeta">
-            <label>Lorebook</label><select class="text_pole cu-newworld">${allWorlds.map(w => `<option value="${esc(w)}"${w === draft.worlds[0] ? ' selected' : ''}>${esc(w)}</option>`).join('')}</select>
-            <label>Entry title</label><input class="text_pole cu-newtitle" type="text" value="${esc(person.name)}">
-            <label>Keys (comma between)</label><input class="text_pole cu-newkeys" type="text" value="${esc(keys.join(', '))}">
-        </div>
-        <div class="cu-row cu-buttons"><div class="menu_button cu-newsave">Save as a new entry</div></div>
-        ${tail}`);
-    block.find('.cu-newtext').on('input', function () {
-        block.find('.cu-newwarn').html(warnHtml(this.value));
-        block.find('.cu-newsize').html(size(this.value));
-    });
-    block.find('.cu-newsave').on('click', async () => {
-        const content = String(block.find('.cu-newtext').val() || '').replace(/\s+$/, '');
-        const world = String(block.find('.cu-newworld').val() || '');
-        const comment = String(block.find('.cu-newtitle').val() || person.name).trim();
-        const keyList = String(block.find('.cu-newkeys').val() || '').split(',').map(k => k.trim()).filter(Boolean);
-        if (!content.trim() || !world) return toastr.info('The card or the lorebook is empty.', 'Card Updater');
-        if (!looksLikeCard(content)) toastr.warning('This doesn\'t look like a card to Card Slicer (it needs sections such as PERSONALITY and SPEECH AND VOICE).', 'Card Updater');
-        try {
-            const uid = await createEntry(world, { comment, keys: keyList, content });
-            const key = `${world}|${uid}`;
-            const st = chatStore();
-            st.logs[key] = { coveredTo: draft.end, lines: draft.log, applied: draft.log.length };
-            st.originals[key] = content;
-            st.saved[key] = String(stringHash(content));
-            markSaved(key, content, storyDateFrom(c.chat));
-            await c.saveMetadata();
-            block.find('.cu-newsave').replaceWith(`<div class="cu-ok">Saved to ${esc(world)} as "${esc(comment)}". Later updates continue from its log.</div>`);
-            block.find('textarea, input, select').prop('disabled', true);
-            toastr.success(`${comment} added to ${world}.`, 'Card Updater');
-        } catch (err) {
-            console.error(LOG, err);
-            toastr.error(`Saving failed: ${err?.message || err}`, 'Card Updater');
-        }
-    });
 }
 
 function logDetails(lines) {
@@ -2653,10 +2659,6 @@ function settingsHtml() {
       <div class="cu-source" data-for="chat">
         <div class="cu-muted">Uses the chat's model and sampler settings, without your preset's prompts.</div>
       </div>
-      <details class="cu-template"><summary>Card template for new cards</summary>
-        <div class="cu-muted">Empty uses the built-in template (v12). Paste another template here to use it instead.</div>
-        <textarea id="cu_template" class="text_pole" rows="8" placeholder="Built-in: CHARACTER CARD TEMPLATE — v12"></textarea>
-      </details>
       <div class="cu-grid">
         <label for="cu_limit" title="Warning only: nothing is cut. A card counts as minor (700) or supporting (1800) from its size before its first update; anything larger is a lead and gets a warning past this. The template's 5000 for a lead is a minimum, not a ceiling.">Lead card warning at (tokens, 0 = none)</label>
         <input id="cu_limit" class="text_pole" type="number" min="0" step="500">
@@ -2729,7 +2731,6 @@ function bindSettings() {
     };
     $('#cu_body').val(s.bodyParams || '').on('input', function () { s.bodyParams = this.value; showBodyError(); save(); });
     showBodyError();
-    $('#cu_template').val(s.cardTemplate || '').on('input', function () { s.cardTemplate = this.value; save(); });
     $('#cu_first').val(s.firstRunMessages).on('input', function () { s.firstRunMessages = Math.max(0, parseInt(this.value, 10) || 0); save(); });
 
     $('#cu_copy_sc').on('click', () => {

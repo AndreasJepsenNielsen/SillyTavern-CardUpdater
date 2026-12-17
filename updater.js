@@ -1,6 +1,7 @@
 // Card Updater: the parts that don't touch SillyTavern (sections, prompt, reply parsing, diffs, checks).
 
 import { headingInfo, classifyHeading, cleanProse, stateBlock, physicsText, mentionsAny, sigWords, overlap, speakerLabels, agendaRows } from './cardparse.js';
+import { CARD_TEMPLATE } from './template.js';
 
 /** Sections the updater may change, in the order they're offered. */
 export const UPDATABLE = [
@@ -464,6 +465,7 @@ const DECIDES = {
     fix: ['for each listed problem, one fix, drop or keep', 'every listed problem has its answer'],
     coherence: ['which [changed] and [new] lines clash or don\'t read', 'each [changed] and [new] line has been read once'],
     cut: ['which candidates can go', 'every candidate has been looked at once'],
+    fill: ['the lines of each section you write: from the story first, made up where it is silent', 'each section you were given is written'],
 };
 
 /** The leash on a step's thinking: what it decides, when it's done, and what it leaves to the code. */
@@ -475,7 +477,7 @@ This step decides only ${d[0]}. One pass: take each item once, decide it in a sh
 }
 
 /** The most tokens a step may use, thinking included (0.14.0). */
-export const STEP_TOKENS = { log: 12000, update: 24000, sweep: 16000, portrait: 16000, check: 12000, fix: 20000, coherence: 10000, cut: 8000 };
+export const STEP_TOKENS = { log: 12000, update: 24000, sweep: 16000, portrait: 16000, check: 12000, fix: 20000, coherence: 10000, cut: 8000, fill: 16000 };
 
 // ---------------------------------------------------------------- step 1: the character's log
 
@@ -505,7 +507,7 @@ Plain words, events not interpretation. Keep each line short. For a text, a note
 - Log what was said and done. A guess or a suspicion is logged as the character's own ("she wonders what he saw"), never as what happened; a joke is logged as a joke, with who said it.
 - A plan or an arrangement for later is logged as a plan ("set dinner for Tuesday 3 June"), never as if it happened. Only a later scene that shows it happen gets its own line.
 - Several messages sent in one go are one text: one line per occasion, not per bubble. A phone screen often shows earlier texts again above the new one: log only the texts sent in this scene, on the day they were sent.
-- When a relationship or an arrangement ends, the "Lasting" line says so in plain words ("ended the arrangement with Ellis"), using what the character said about it ("two years, ended", "I'm done", "it's over"), not only the steps that led there.
+- When a relationship or an arrangement ends, the "Lasting" line says so in plain words ("ended the arrangement with him"), using what the character said about it ("two years, ended", "I'm done", "it's over"), not only the steps that led there.
 - When someone says something that changes how two people stand with each other, give their words, and give the other person's answer with it. When one asks the other why, log the answer that stood at the end in the answerer's own words, quoted whole. For a line about what someone said, the quote at its end is the sentence that says it, whole, not a few words beside it: the later steps can only quote what the log quotes.
 - Name who did or said what exactly as the story says. If the story doesn't make clear who did something, write "unclear who" rather than guessing a name.
 - Keep who did what to whom exactly as the story has it, and name the act as the story describes it. Never turn one act into another (touching into sex, a kiss into more), and never merge two people's acts into one.
@@ -1503,7 +1505,8 @@ export function portraitTargets(content, personaNames) {
         for (const i of own) {
             if (lines[i].match(/^\s*/)[0].length !== indent) continue;
             const lab = fieldLabel(lines[i]);
-            if (!lab || PORTRAIT_SKIP.has(lab) || /:\s*$/.test(lines[i])) continue;
+            // (0.16.0) An empty Now, Wants, Hides or Speech (a new card's skeleton) is written too; a list label isn't.
+            if (!lab || PORTRAIT_SKIP.has(lab) || (/:\s*$/.test(lines[i]) && !['now', 'wants', 'hides', 'speech'].includes(lab))) continue;
             out.fields.push({ index: i, label: labels[i], text: lines[i] });
         }
     }
@@ -2204,7 +2207,11 @@ export function resolveOps(content, ops, ranges, { dates = null } = {}) {
             // A new line after "- Shared history:" belongs with the indented lines under it.
             const next = lines[i + 1];
             const ref = /:\s*$/.test(lines[i]) && next && next.match(BULLET_RE)?.[1].length > (lines[i].match(/^\s*/)[0].length) ? next : lines[i];
-            op.result = fitIndent(op.text.split('\n'), ref).map(l => expandLeadDate(l, dates));
+            const asText = op.text.split('\n');
+            // (0.16.0) A whole new entry (its name as a heading, then its field lines) keeps its own layout.
+            op.result = (headingInfo(asText[0]) ? asText : fitIndent(asText, ref)).map(l => expandLeadDate(l, dates));
+            // A list line written with an indent of its own, now moved to the list's: noted. A line with none just gets it.
+            if (asText.some((l, k) => /^\s+\S/.test(l) && op.result[k] !== undefined && (op.result[k].match(/^\s*/)[0] !== l.match(/^\s*/)[0]))) op.indentFit = true;
             // A dated line goes in date order.
             const place = datedPlace(lines, i, op.result[0], dates);
             if (place !== i) {
@@ -2542,6 +2549,7 @@ export function describeOp(op) {
         out.push(`REPLACES THE WORDS: "${op.find}"`, `WITH: "${op.text}"`, `NEW LINE: ${(op.result || []).map(l => l.trim()).join('\n')}`);
     } else if (op.type !== 'remove') out.push(`NEW: ${(op.result || []).map(l => l.trim()).join('\n')}`);
     if (op.reason) out.push(`REASON: ${op.reason}`);
+    if (op.madeUp) out.push('MADE UP: written to fill the card where the story is silent; it has no source by design.');
     if (op.restsOnEnded && op.type !== 'remove') out.push('RESTS ON WHAT ENDED: this line was written before something it names ended or changed. Read every clause of the new line against what is true now; a clause that still assumes the old situation is WRONG.');
     return out.join('\n');
 }
@@ -2586,7 +2594,7 @@ export function opsCheckSystemPrompt(userName, { stale = true, notebook = stale 
     const u = userName || 'the player character';
     return `You check proposed changes to a character card for a long-running roleplay. You don't write changes; you only report problems. You get the card with numbered lines, the log of what happened that the changes were written from (and the game's NOTEBOOK lines and tracker rows, if any), and the list of changes. The NOTEBOOK is a source just like the log: a change that puts a notebook line on the card, also an older one the log doesn't cover, is supported.
 
-Compare each change with its SOURCE, the log, and the lines listed under it as AGAINST. Code has already compared every new line with the rest of the card (repeats, retold events, dates, order, counts, quotes), so don't search the card for those; the card is there so you can read a line in its place. Report a problem only when you are sure of it; when you are not, leave the change alone.
+Compare each change with its SOURCE, the log, and the lines listed under it as AGAINST. A change marked MADE UP was written on purpose where the story is silent: never report it as UNSUPPORTED; report it only when the log, the card or another change contradicts it (WRONG), when it repeats another line (TWICE), or when it says something about ${u}. Code has already compared every new line with the rest of the card (repeats, retold events, dates, order, counts, quotes), so don't search the card for those; the card is there so you can read a line in its place. Report a problem only when you are sure of it; when you are not, leave the change alone.
 - LOST: an edit or removal drops a fact from the old line while the log doesn't show that fact stopped being true, and the card doesn't state it anywhere else. A want, like or piece of knowledge replaced by a newer one is lost unless the log shows the old one ended.
 - UNSUPPORTED: the new text states something neither the log, the NOTEBOOK lines, the tracker rows nor the card says: a cause, reason, motive, feeling or detail that was added (why someone came, what they had just done, that something was unannounced or early). Also any detail of how ${u} looks or what they wear or carry. Also: a habit, pattern or standing arrangement ("keeps Tuesdays", "every visit he …") that the log shows on one day only; a planned event written as if it happened; a trait or behaviour line that no log line shows; a trait, a habit or a "how she is" clause drawn from one scene, in any section, Now and Wants included (Now says where things stand: who is with whom, what is settled, what is still open; never a trait from one moment); a guess, suspicion or joke written as fact; anything that takes for granted an event no log line shows; a manner phrase in a Shared history line ("without performing hurt", "as always"). Tracker rows show the current situation only, and never support a trait, a habit or anything about the past.
 - WRONG: the new text contradicts the log or another line of the card: who did what to whom, which act, the order of events, a date, who was there, a name mixed up, or a fact the card states differently elsewhere. Read each change's whole new line (NEW or NEW LINE), not only the replaced words: a clause the change left in place that the log shows is no longer true is WRONG. Two changes that state facts that disagree with each other (one says she left her key behind, another that he set her key on the counter) are WRONG: report it on each of them, saying which the log supports. Also wrong: a line that now says two things that can't both be true (an old part the new fact ends: moving out ends wanting to keep the place; "not the one I'm waiting for" ends wanting someone back; breaking a rule ends keeping it); a secret marked as told or found out when the log shows only something like it happening (crying in front of someone does not tell them about an earlier time she cried); a change to who a secret is hidden from that the person's own Hides line contradicts; something this character told someone written as what they know; two lines that give different figures for the same thing. Also wrong: a new or changed line that can't be true together with one of the lines listed under it as AGAINST (quote both), unless its SOURCE quotes words that show the other line ended. Also wrong: a sentence that joins two events, or the halves of two old lines, into one. Also wrong: a line that says more than, or something other than, what its SOURCE says. Compare the line with the quoted words, not with what you remember of the story (an order about the conversation written as a fact about the person it names; a count, a time or a plan the source doesn't have).
@@ -2659,6 +2667,12 @@ export function knowsDay(line, { ranges = false } = {}) {
     return days.length === 1 && !/\bDays\s+\d/.test(line) ? days[0] : null;
 }
 
+const V13_QUOTE_RE = /["“][^"”\n]{12,}["”]/;
+const V13_ALWAYS_RE = /\b(?:always|every time|whenever|each time|without fail)\b/i;
+const V13_CLEVER_RE = /\b(?:cutting|witty|one-liners?|quips?|zingers?|clever (?:line|remark|comeback|words?)s?)\b|\b(?:line|remark|words?|comeback)s?\s+that\s+lands?\b/i;
+const V13_DASH_RE = /\p{L}\s?[—–]\s?\p{L}|\s--\s|\p{L}--\p{L}/u;
+const SECTION_TITLE = { limits: 'LIMITS', personality: 'PERSONALITY', intimacy: 'INTIMACY' };
+
 const LINT_STOP = new Set('a an the and or but of to in on at for with from by as is was were be been it its she he her him his they them their this that these those who what when where which not no so if then than into onto out up down over off about'.split(' '));
 const LINT_DATE_TOK = /^(?:day|days|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|\d+)$/;
 
@@ -2701,6 +2715,23 @@ export function cardLint(content, { dates = null } = {}) {
         const behaviour = TRAIT_KINDS.has(kindAt[i]) || (kindAt[i] === 'relationships' && !listOf(i) && ['speech', 'wants', 'now', 'hides'].includes(lab));
         const once = behaviour ? [...l.matchAll(ONCE_RE)].find(m => !/\b(?:said|says|say|asks?|asked)\s+$/i.test(l.slice(0, m.index)) || !/^once\s*[,;.]/i.test(l.slice(m.index))) : null;
         if (once) add(i, 'once', 'Built from one occasion ("once"). A trait or a habit needs the story to show it more than once; one occasion goes in Shared history, dated.');
+        // (0.16.0) The template's v13 checks 36, 39 and 40.
+        const quotedHere = ['limits', 'personality', 'intimacy'].includes(kindAt[i]) || (kindAt[i] === 'relationships' && !listOf(i) && ['now', 'wants', 'hides', 'speech'].includes(lab));
+        if (quotedHere && V13_QUOTE_RE.test(l)) add(i, 'quoted', `Quoted words in ${kindAt[i] === 'relationships' ? `a ${lab.charAt(0).toUpperCase()}${lab.slice(1)} line` : SECTION_TITLE[kindAt[i]]}. Describe what they do and how they say it; quoted lines belong in the sample lines.`);
+        if (kindAt[i] === 'habits') {
+            const al = l.match(V13_ALWAYS_RE);
+            if (al) add(i, 'always', `Written as always ("${al[0]}"). Write it as something done now and then, or it shows in every reply.`);
+        }
+        if (kindAt[i] !== 'speech') {
+            const cl = l.match(V13_CLEVER_RE);
+            if (cl) add(i, 'clever', `Says their words are clever or cutting ("${cl[0]}"). Say plainly what they talk about, how much, and how it sounds.`);
+        }
+    });
+    // (0.16.0) v13 check 27: dashes in the voice paragraph, the sample lines and LIMITS (sample lines included).
+    lines.forEach((l, i) => {
+        if (!l.trim() || headingInfo(l) || !['speech', 'limits'].includes(kindAt[i])) return;
+        const d = l.match(V13_DASH_RE);
+        if (d) add(i, 'dash', `A dash in their speech ("${d[0].trim()}"). Where they hesitate, trail off, stop or restart, write an ellipsis; keep a dash only where someone or something cuts them off.`);
     });
     // One event once per section: four words in a row shared by two non-list lines of one section or entry.
     // Names don't count as words of substance (two lines about the same person aren't the same line): entry
@@ -3293,7 +3324,7 @@ export function sizeWarnings(text, { tier = 'lead', limit = 0, personaNames = []
 // ---------------------------------------------------------------- sources and line checks (0.12.0)
 
 /** Changes that must quote what they rest on. */
-const NEEDS_SOURCE = new Set(['update', 'sweep', 'portrait', 'stale', 'missing', 'stance', 'before']);
+const NEEDS_SOURCE = new Set(['update', 'sweep', 'portrait', 'stale', 'missing', 'stance', 'before', 'fill']);
 
 /** Removals written from the story: each needs a quoted message, or the line that already says it (0.13.0). */
 const STORY_REMOVE = new Set(['update', 'sweep', 'stale', 'before']);
@@ -3513,7 +3544,7 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
         return { warnings, problems, untick };
     }
     // The rewrite of how they are with the player character and the final read touch these lines by design.
-    const byDesign = op.source === 'portrait' || op.source === 'coherence' || op.source === 'size';
+    const byDesign = op.source === 'portrait' || op.source === 'coherence' || op.source === 'size' || op.source === 'fill';
     // (0.13.0) A change that only cuts words or puts them in the past tense (or removes the line) adds nothing to
     // check by hand: outside the ticked sections, or in PERSONALITY, it comes ticked. Its checks still apply.
     const cutsOnly = op.type === 'remove' || (op.type === 'edit' && Array.isArray(op.result) && !newWordsIn(op.oldLine, op.result.join('\n')).length);
@@ -3553,7 +3584,8 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
     // (0.15.14) A rewrite that only keeps or cuts words of the old line, or puts them in the past tense, brings
     // nothing new to back.
     const onlyKept = op.source === 'portrait' && op.type === 'edit' && !!oldText && newWordsIn(oldText, newText).length === 0;
-    if (src && NEEDS_SOURCE.has(op.source) && !onlyKept) {
+    // (0.16.0) A line the fill step made up has no source by design; every other check still runs on it.
+    if (src && NEEDS_SOURCE.has(op.source) && !onlyKept && !op.madeUp) {
         const sc = sourceCheck(op, src);
         const where = op.source === 'portrait' ? 'the scenes' : 'the log';
         if (!sc.has) problem(`No source quoted. Copy the ${op.source === 'portrait' ? 'scene' : 'log'} lines this change rests on into <source>, or drop the change.`);
@@ -3595,8 +3627,9 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
             problem(`Adds words the line didn't have (${fresh.slice(0, 4).join(', ')}) with no message quoted for them. Keep to the line's own words, or give the log line with its message number and quote.`);
         }
     }
-    // What someone said is quoted (0.12.3), and a quote must be in the story: every change, whatever wrote it.
-    if (op.source !== 'dates') {
+    // What someone said is quoted (0.12.3), and a quote must be in the story: every change, whatever wrote it, except
+    // a line made up where the story is silent (0.16.0): its new sample lines are made up by design.
+    if (op.source !== 'dates' && !op.madeUp) {
         const newOnly = op.result.filter(l => !String(oldText).includes(l.trim())).join('\n');
         if ((op.list === 'shared history' || op.kind === 'history') && !SPEECH_RE.test(oldText) && newOnly.split('\n').some(l => SPEECH_RE.test(l) && !quotesIn(l).length && !/["“”]/.test(l))) {
             problem('Records what was said without their words. Quote their key words exactly, from the log.');
@@ -3751,6 +3784,9 @@ function partFlagged(part, kinds, key) {
         if (k === 'once' && /\bonce\b/i.test(part) && part.match(ONCE_RE)) return true;
         if (k === 'nowdate' && DATE_IN_LINE_RE.test(part)) return true;
         if (k === 'repeat' && key && normWords(part).includes(normWords(key))) return true;
+        if (k === 'quoted' && V13_QUOTE_RE.test(part)) return true;
+        if (k === 'always' && V13_ALWAYS_RE.test(part)) return true;
+        if (k === 'clever' && V13_CLEVER_RE.test(part)) return true;
     }
     return false;
 }
@@ -3907,11 +3943,11 @@ export function uncardedPeople(chat, { known = [], persona = [] } = {}) {
  * The person's own lines in the story, from their speaker labels: "(State) what they said", newest last.
  * Tags (dialogue colours, markup) are taken out; the words stay.
  */
-export function spokenLines(chat, names, max = 60) {
+export function spokenLines(chat, names, max = 60, { numbers = false } = {}) {
     const out = [];
     const seen = new Set();
-    for (const m of Array.isArray(chat) ? chat : []) {
-        if (!m || m.is_user) continue;
+    (Array.isArray(chat) ? chat : []).forEach((m, at) => {
+        if (!m || m.is_user) return;
         const lines = cleanProse(m.mes).split(/\r?\n/);
         lines.forEach((line, k) => {
             const lab = line.match(/\[([^\]\n]{1,40})\]\s*\(([^)\n]{0,80})\)\s*:?\s*(.*)$/);
@@ -3923,135 +3959,11 @@ export function spokenLines(chat, names, max = 60) {
             const text = `(${lab[2].trim()}) ${said.length > 300 ? `${said.slice(0, 300)}…` : said}`;
             if (seen.has(text)) return;
             seen.add(text);
-            out.push(text);
+            out.push(numbers ? `#${at} ${text}` : text);
         });
-    }
+    });
     return out.slice(-max);
 }
-
-/** The headings of a card and the field labels of its first relationship entry: the layout, without the content. */
-export function cardOutline(content) {
-    const lines = String(content ?? '').split(/\r?\n/);
-    const out = [];
-    const first = lines.find(l => l.trim());
-    if (first && !classifyHeading(headingInfo(first)?.core || '')) out.push(/\s[—–-]\s/.test(first) ? 'NAME — (tier) character' : 'NAME');
-    for (const r of sectionRanges(content)) {
-        if (r.kind === 'preamble') continue;
-        out.push(lines[r.start].trim());
-        if (r.kind !== 'relationships') continue;
-        let entry = false;
-        for (let i = r.start + 1; i < r.end; i++) {
-            const h = headingInfo(lines[i]);
-            if (h) {
-                if (entry) break;
-                entry = true;
-                out.push('  NAME (who they are to this character)');
-                continue;
-            }
-            const lab = fieldLabel(lines[i]);
-            if (entry && lab) out.push(`  ${lines[i].match(/^\s*(?:[-*•]\s*)?/)[0]}${lab.charAt(0).toUpperCase()}${lab.slice(1)}: …`);
-        }
-    }
-    return out.join('\n');
-}
-
-export function newCardSystemPrompt(userName, template) {
-    const u = userName || 'the player character';
-    return `You write a new character card for someone who has appeared in a long-running roleplay but has no card yet. The roleplay model will read this card on every turn as the truth about them.
-
-USE ONLY THE STORY
-- Write only what the story shows: the log of what they did, said, saw and were told, their own lines, the game's notebook rows and tracker rows. Never invent backstory, family, history, traits, looks, motives or relationships the story doesn't show.
-- Leave out a section the story gives nothing for. Every card still has CANON POINT, IDENTITY, PERSONALITY, SPEECH AND VOICE, APPEARANCE and RELATIONSHIPS with an entry for ${u}, each holding only what the story shows. Where the template asks for more than the story gives (counts of lines, every section for a lead), write less: the story wins over the template's counts.
-- Choose the tier from how much the story has on them: seen a few times, mostly in relation to others: Minor (at most 700 tokens); recurring, with motives of their own: Supporting (at most 1800 tokens); central to the story: Lead (at most 5000 tokens). Never pad a card to fill its tier.
-- Sample lines come from their own lines in the story: copy them, shortened where needed, each labelled with its state. Don't write new ones.
-- Where the template asks for a show, transcript or episode summary, use the story instead.
-- What they learned in play goes on the card: what ${u} told them in the Knows list of their entry for ${u}, where ${u} stands with them in its Now line, anything else they found out in KNOWLEDGE or the entry for the person it is about, a secret in SECRETS with who knows it and who it is kept from.
-- Dates: the story's day and date in full, the way the chat headers write them (see STORY DAYS). Never words that count from a day.
-
-LAYOUT
-- First line: their name in capitals, then " — Minor character", " — Supporting character" or " — Lead character".
-- All-caps section headings on their own lines, laid out like the other cards in this lorebook (OUTLINE). Relationship entries: the person's name in capitals on its own line, then field lines.
-- CANON POINT is one line: "Written from the story, updated with the story up to [the current story date]."
-
-THE TEMPLATE (how every card in this lorebook is written)
-${template}
-
-WHAT TO RETURN
-<tier>Minor, Supporting or Lead</tier>
-<card>
-the whole card
-</card>`;
-}
-
-export function newCardUserPrompt({ name, forms = [], count = 0, firstDate = '', lastDate = '', log = [], lines = [], notebook = [], trackers = '', outline = '', storyDate = '', days = '' }) {
-    const parts = [];
-    const also = forms.filter(f => f !== name);
-    parts.push(`NEW CARD FOR: ${name}${also.length ? ` (also written as: ${also.join(', ')})` : ''}. Seen in ${count} repl${count === 1 ? 'y' : 'ies'}${firstDate ? `, from ${firstDate}` : ''}${lastDate && lastDate !== firstDate ? ` to ${lastDate}` : ''}.`);
-    if (outline) parts.push(`OUTLINE OF ANOTHER CARD IN THIS LOREBOOK (the layout only; don't copy anything from it):\n<outline>\n${outline}\n</outline>`);
-    parts.push(`WHAT HAPPENED WITH ${name} IN THE STORY (oldest first):\n<log>\n${log.join('\n') || '(nothing logged)'}\n</log>`);
-    if (lines.length) parts.push(`${name}'S OWN LINES IN THE STORY (the state in brackets is the story's):\n<lines>\n${lines.join('\n')}\n</lines>`);
-    if (notebook.length) parts.push(`THE GAME'S NOTEBOOK ROWS NAMING ${name}:\n<notebook>\n${notebook.join('\n')}\n</notebook>`);
-    if (trackers) parts.push(`THE GAME'S TRACKER ROWS ABOUT ${name} FROM THE LATEST TURN:\n<trackers>\n${trackers}\n</trackers>`);
-    if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
-    if (days) parts.push(days);
-    parts.push(`Write the card for ${name}. Return only <tier> and <card>.`);
-    return parts.join('\n\n');
-}
-
-export function newCardCheckSystemPrompt(userName) {
-    const u = userName || 'the player character';
-    return `You check a new character card that was written from a roleplay. You don't rewrite it; you only report. You get the card and its sources: the log of what happened with the character, their own lines, and the game's notebook and tracker rows.
-
-Report:
-- UNSUPPORTED: anything the card states that the sources don't show: invented backstory, family, history, traits, looks, relationships, motives, or a sample line that isn't one of their own lines. Also: a habit shown on one day only; a planned event written as if it happened; a guess, suspicion or joke written as fact. Tracker rows show the current situation only, and never support a trait, a habit or anything about the past.
-- WRONG: anything the sources contradict: who did what to whom, which act, a date, a name mixed up.
-- MISSING: a lasting fact from the sources that the card needs and doesn't have: who they are, what they want, how they talk, what they know about ${u}, a notebook row where they tell, are told, see or find out something.
-- RULE: a rule of the card template broken: interpretation instead of events, words that count from a day (today, yesterday, "three days ago"), a clock time, their current mood or whereabouts, a meta-instruction, a list of things they avoid, a card well past its tier's size.
-
-Quote words exactly. One tag per problem:
-<problem kind="unsupported">the words -> why</problem>
-kind is one of: unsupported, wrong, missing, rule.
-If there are no problems, reply with exactly: <ok/>`;
-}
-
-export function newCardCheckUserPrompt({ name, card, log = [], lines = [], notebook = [], trackers = '' }) {
-    const parts = [`THE NEW CARD FOR ${name}:\n<card>\n${card}\n</card>`];
-    parts.push(`WHAT HAPPENED WITH ${name} IN THE STORY:\n<log>\n${log.join('\n') || '(nothing logged)'}\n</log>`);
-    if (lines.length) parts.push(`${name}'S OWN LINES:\n<lines>\n${lines.join('\n')}\n</lines>`);
-    if (notebook.length) parts.push(`NOTEBOOK ROWS:\n<notebook>\n${notebook.join('\n')}\n</notebook>`);
-    if (trackers) parts.push(`TRACKER ROWS:\n<trackers>\n${trackers}\n</trackers>`);
-    parts.push('Report every problem, or <ok/>.');
-    return parts.join('\n\n');
-}
-
-const CARD_KINDS = new Set(['unsupported', 'wrong', 'missing', 'rule']);
-
-/** @returns {{kind: string, text: string}[] | null} null when the reply has nothing readable */
-export function parseCardCheck(reply) {
-    const text = stripThinking(reply);
-    const out = [];
-    for (const m of text.matchAll(/<problem\b([^>]*)>([\s\S]*?)<\/problem>/gi)) {
-        const kind = String(attrs(m[1]).kind || '').toLowerCase();
-        const t = m[2].trim();
-        if (t) out.push({ kind: CARD_KINDS.has(kind) ? kind : 'wrong', text: t });
-    }
-    if (!out.length && !/<ok\s*\/?>/i.test(text)) return null;
-    return out;
-}
-
-export function newCardFixUserPrompt(args, card, problems) {
-    return `${newCardUserPrompt(args).replace(/Write the card for [^\n]*$/, '')}YOUR CARD:\n<card>\n${card}\n</card>\n\nWHAT A CHECKER FOUND:\n${problems.map(p => `${p.kind.toUpperCase()}: ${p.text}`).join('\n')}\n\nReturn the whole card again with these fixed: take out what is unsupported, correct what is wrong, add what is missing from the sources, and fix the rule breaks. Change nothing else. Return only <tier> and <card>.`;
-}
-
-/** The card and tier from a new-card reply. */
-export function parseNewCard(reply) {
-    const text = stripThinking(reply);
-    const card = (inner(text, 'card') || '').replace(/^\n+|\s+$/g, '');
-    const tier = ((inner(text, 'tier') || '').match(/minor|supporting|lead/i) || [''])[0].toLowerCase();
-    return { card, tier };
-}
-
-const TIER_LIMIT = { minor: 700, supporting: 1800, lead: 5000 };
 
 const AGE_WORDS = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
     eighteen: 18, nineteen: 19, twenty: 20 };
@@ -4079,29 +3991,316 @@ export function identityAge(card) {
     return null;
 }
 
+// ---------------------------------------------------------------- new cards, and sections a card lacks (0.16.0)
+
+/** The template's lead layout, in its order. {P} is the card's pronoun. */
+export const LEAD_LAYOUT = [
+    ['canon', 'CANON POINT'], ['identity', 'IDENTITY'], ['personality', 'PERSONALITY'], ['speech', 'SPEECH AND VOICE'],
+    ['history', 'HISTORY'], ['knowledge', 'KNOWLEDGE'], ['likes', 'WHAT {P} LIKE AND WANT'], ['fears', 'WHAT {P} FEAR AND RESENT'],
+    ['goals', 'GOALS'], ['secrets', 'SECRETS'], ['coping', 'COPING MECHANISMS'], ['relationships', 'RELATIONSHIPS'],
+    ['limits', 'LIMITS'], ['habits', 'SMALL HABITS'], ['standing', 'STANDING'], ['ordinary', 'ORDINARY DAY'],
+    ['social', 'SOCIAL WORLD'], ['inner', 'INNER LIFE'], ['appearance', 'APPEARANCE'], ['body', 'BODY'],
+    ['contradictions', 'CONTRADICTIONS'], ['boundaries', 'BOUNDARIES'], ['intimacy', 'INTIMACY'],
+];
+const LAYOUT_ORDER = LEAD_LAYOUT.map(([k]) => k);
+/** Every section a lead card has (CANON POINT aside, which the update stamps). */
+export const LEAD_KINDS = LAYOUT_ORDER.filter(k => k !== 'canon');
+/** The sections each tier has, from the template's tiers. BODY and INTIMACY go only to an adult. */
+const TIER_KINDS = {
+    lead: LEAD_KINDS,
+    supporting: ['identity', 'personality', 'speech', 'history', 'knowledge', 'likes', 'fears', 'relationships', 'habits', 'appearance', 'body', 'intimacy'],
+    minor: ['identity', 'personality', 'speech', 'history', 'relationships', 'appearance', 'body', 'intimacy'],
+};
+const ADULT_ONLY = new Set(['body', 'intimacy']);
+
+/** SHE, HE or THEY, from the card's own "WHAT SHE LIKES…" heading or else from its pronouns. */
+function pronounOf(content) {
+    const t = String(content ?? '');
+    const m = t.match(/^\W*WHAT\s+(SHE|HE|THEY)\b/im);
+    if (m) return m[1].toUpperCase();
+    const count = re => (t.match(re) || []).length;
+    const she = count(/\b(?:she|her|hers|herself)\b/gi);
+    const he = count(/\b(?:he|him|his|himself)\b/gi);
+    return she > he * 1.5 ? 'SHE' : he > she * 1.5 ? 'HE' : 'THEY';
+}
+
+/** A section's heading in the template's words, for this card's pronoun. */
+export function sectionHeading(kind, pronoun = 'THEY') {
+    const P = String(pronoun || 'THEY').toUpperCase();
+    if (kind === 'likes') return P === 'THEY' ? 'WHAT THEY LIKE AND WANT' : `WHAT ${P} LIKES AND WANTS`;
+    if (kind === 'fears') return P === 'THEY' ? 'WHAT THEY FEAR AND RESENT' : `WHAT ${P} FEARS AND RESENTS`;
+    return (LEAD_LAYOUT.find(([k]) => k === kind) || [null, String(kind).toUpperCase()])[1];
+}
+
+/** How the card writes a heading ("IDENTITY", "## IDENTITY", "**IDENTITY**"), as a function of the heading text. */
+function headingStyle(content) {
+    for (const l of String(content ?? '').split(/\r?\n/)) {
+        const h = headingInfo(l);
+        if (!h || !classifyHeading(h.core) || classifyHeading(h.core) === 'relationships') continue;
+        const at = l.indexOf(h.core);
+        if (at < 0) break;
+        const pre = l.slice(0, at);
+        const post = l.slice(at + h.core.length).replace(/\s*\([^)]*\)\s*$/, '');
+        return t => `${pre}${t}${/^[\s:*#_]*$/.test(post) ? post : ''}`;
+    }
+    return t => t;
+}
+
+/** The sections this card's tier has and the card lacks. An IDENTITY age under 18 leaves BODY and INTIMACY out. */
+export function missingKinds(content, tier = 'lead') {
+    const have = new Set(sectionRanges(content).map(r => r.kind));
+    const age = identityAge(content);
+    const young = age !== null && age < 18;
+    return (TIER_KINDS[tier] || TIER_KINDS.lead).filter(k => !have.has(k) && !(young && ADULT_ONLY.has(k)));
+}
+
 /**
- * Warnings for a new card from code: size against its tier, words counting from a day, clock times, the
- * sections every card needs (BODY for anyone IDENTITY doesn't give as under 18), and stand-ins for body parts.
+ * The card with an empty heading for each section in kinds, each where the template's order puts it: before the
+ * first section the template lists after it, or at the end. The card's own heading style and pronoun are kept.
+ * @returns {{text: string, created: string[]}}
  */
-export function newCardWarnings(card, { tier = '', personaNames = [] } = {}) {
+export function addSections(content, kinds) {
+    const want = LAYOUT_ORDER.filter(k => (kinds || []).includes(k));
+    if (!want.length) return { text: String(content ?? ''), created: [] };
+    let lines = String(content ?? '').split(/\r?\n/);
+    const P = pronounOf(content);
+    const style = headingStyle(content);
+    for (const k of want) {
+        const pos = LAYOUT_ORDER.indexOf(k);
+        const later = sectionRanges(lines.join('\n'))
+            .filter(r => LAYOUT_ORDER.indexOf(r.kind) > pos)
+            .sort((a, b) => a.start - b.start)[0];
+        const heading = style(sectionHeading(k, P));
+        if (later) {
+            const block = [heading, ''];
+            if (later.start > 0 && lines[later.start - 1].trim()) block.unshift('');
+            lines.splice(later.start, 0, ...block);
+        } else {
+            let end = lines.length;
+            while (end > 0 && !lines[end - 1].trim()) end--;
+            lines = [...lines.slice(0, end), '', heading];
+        }
+    }
+    return { text: lines.join('\n'), created: want };
+}
+
+/**
+ * The card a new character's update starts from, built in code: the name as a lead, every lead heading of the
+ * template in its order, and the entry for the player character with its field labels. Nothing in it is written
+ * by a model.
+ */
+export function skeletonCard(name, personaName = '') {
+    const n = String(name ?? '').trim();
+    const out = [`${n.toUpperCase()} — Lead character`, ''];
+    for (const [k] of LEAD_LAYOUT) {
+        out.push(sectionHeading(k, 'THEY'));
+        if (k === 'canon') out.push(`Written from the story as ${n} was first met in it. Nothing after this has happened.`);
+        if (k === 'relationships' && String(personaName).trim()) {
+            out.push(String(personaName).trim().toUpperCase(), '- Now:', '- Wants:', '- Hides:', '- Speech:', '- Knows:', '- Shared history:');
+        }
+        out.push('');
+    }
+    return out.join('\n').replace(/\n+$/, '');
+}
+
+const EMPTY_FIELD_RE = /^\s*(?:[-*•]\s*)?[A-Z][A-Za-z' ]{0,30}:\s*$/;
+
+/**
+ * The card as it is saved: a created section that got nothing is left out, and on a new card so is a field line
+ * with nothing after its label and no items under it ("- Hides:"). Runs of blank lines become one.
+ */
+export function finishCard(text, { created = [], all = false } = {}) {
+    const lines = String(text ?? '').split(/\r?\n/);
+    const drop = new Set();
+    for (const r of sectionRanges(text)) {
+        if (r.kind === 'preamble' || r.kind === 'canon' || r.inline) continue;
+        if (!all && !created.includes(r.kind)) continue;
+        if (!lines.slice(r.start + 1, r.end).some(l => l.trim())) for (let i = r.start; i < r.end; i++) drop.add(i);
+    }
+    if (all) {
+        const indent = l => (l.match(/^\s*/) || [''])[0].length;
+        lines.forEach((l, i) => {
+            if (drop.has(i) || !EMPTY_FIELD_RE.test(l) || headingInfo(l)) return;
+            let j = i + 1;
+            while (j < lines.length && !lines[j].trim()) j++;
+            if (j >= lines.length || indent(lines[j]) <= indent(l) || headingInfo(lines[j])) drop.add(i);
+        });
+    }
+    const kept = lines.filter((l, i) => !drop.has(i));
     const out = [];
-    const tokens = Math.round(String(card).length / 3.8);
-    const limit = TIER_LIMIT[tier];
-    if (limit && tokens > limit * 1.1) out.push(`About ${tokens.toLocaleString('en-US')} tokens, over the ${tier} limit of ${limit.toLocaleString('en-US')}.`);
-    const rel = relativeTimeWords(card);
-    if (rel.length) out.push(`Counts from a day: ${rel.join(', ')}. Use the named date instead.`);
-    const clock = clockTimes(card);
-    if (clock.length) out.push(`Clock time: ${clock.join(', ')}. The date is enough.`);
-    const kinds = new Set(sectionRanges(card).map(r => r.kind));
-    for (const [k, label] of [['canon', 'CANON POINT'], ['identity', 'IDENTITY'], ['personality', 'PERSONALITY'], ['speech', 'SPEECH AND VOICE'], ['appearance', 'APPEARANCE'], ['relationships', 'RELATIONSHIPS']]) {
-        if (!kinds.has(k)) out.push(`No ${label} section.`);
+    for (const l of kept) if (l.trim() || (out.length && out[out.length - 1].trim())) out.push(l);
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    return out.join('\n');
+}
+
+// What the fill step leaves out of the template, word for word, and why (shown in the README):
+// the menu of sections for other tiers, trimming advice, the other tiers' sizes, and the two lines about sections
+// the lead layout doesn't have (MANNERISMS is SMALL HABITS; a character-specific section is the author's to add).
+const FILL_LEFT_OUT = [
+    "Sections are chosen per character, except for a lead, who gets every section. For everyone else the list below is a menu. Add sections a character needs that aren't listed.\n\n",
+    'When trimming a card, cut lines, never whole sections.\n\n',
+    'MANNERISMS — now part of SMALL HABITS above.\n',
+    'Character-specific sections — addiction, faith, class, ambition, self-image, a craft, a job.\n',
+];
+const TIER_PARAS = {
+    lead: 'Lead — carries plot',
+    supporting: 'Supporting — recurring',
+    minor: 'Minor — appears occasionally',
+};
+
+/** The v13 template as the fill step gets it: word for word, without the parts listed above or the other tiers. */
+export function fillTemplate(tier = 'lead') {
+    let t = CARD_TEMPLATE;
+    for (const x of FILL_LEFT_OUT) t = t.replace(x, '');
+    for (const [k, head] of Object.entries(TIER_PARAS)) {
+        if (k === tier) continue;
+        const at = t.indexOf(head);
+        if (at < 0) continue;
+        const end = t.indexOf('\n\n', at);
+        t = t.slice(0, at) + t.slice(end + 2);
     }
-    if (!kinds.has('body')) {
-        const age = identityAge(card);
-        if (!(age !== null && age < 18)) out.push('No BODY section.');
+    return t;
+}
+
+/** The fill step's waves: the facts first, then the rest side by side, each reading the facts. */
+export const FILL_WAVES = [
+    [['identity', 'history', 'knowledge', 'relationships']],
+    [['personality'], ['speech'], ['likes', 'fears', 'goals', 'secrets', 'coping'], ['limits', 'habits', 'standing', 'ordinary', 'social'], ['inner', 'contradictions', 'boundaries', 'appearance', 'body', 'intimacy']],
+];
+
+/** The requests of the fill step for these sections: waves of parts, empty ones left out. */
+export function fillPlan(kinds) {
+    return FILL_WAVES.map(w => w.map(part => part.filter(k => kinds.includes(k))).filter(p => p.length)).filter(w => w.length);
+}
+
+/** Rough tokens a lead section gets in a 4,500-token card, from the template's lead counts. */
+const FILL_WEIGHT = {
+    identity: 150, personality: 700, speech: 750, history: 500, knowledge: 200, likes: 220, fears: 220, goals: 100,
+    secrets: 120, coping: 100, relationships: 350, limits: 200, habits: 250, standing: 100, ordinary: 100, social: 100,
+    inner: 100, appearance: 100, body: 220, contradictions: 80, boundaries: 100, intimacy: 200,
+};
+
+/** About how many tokens a part of the fill step writes: the share of what the card still needs. */
+export function fillBudget(part, kinds, { cardTokens: now = 0, target = 4500, tier = 'lead' } = {}) {
+    const w = k => FILL_WEIGHT[k] || 120;
+    const scale = tier === 'lead' ? 1 : tier === 'supporting' ? 0.4 : 0.2;
+    const mine = part.reduce((a, k) => a + w(k), 0) * scale;
+    if (!target) return Math.round(mine);
+    const all = kinds.reduce((a, k) => a + w(k), 0) * scale;
+    const left = Math.max(target - now, all * 0.5);
+    return Math.max(60, Math.round(mine * Math.min(1.3, left / all)));
+}
+
+export function fillSystemPrompt(name, userName, { newCard = true, tier = 'lead', adult = true } = {}) {
+    const u = userName || 'the player character';
+    return `You write sections of the character card for ${name}, someone in a long-running roleplay. ${newCard
+        ? `${name} has no card yet. Write as if the player had asked for a new ${tier} character to be made for them: a complete card, every section filled.`
+        : `The card already exists and lacks these sections; write them to fit the rest of the card.`}
+
+WHAT GOES IN
+1. The story first. Everything the log and their own lines show about ${name} that belongs in these sections goes in, as it happened, with the numbers of the log lines it rests on. Nothing you make up may contradict the log, the card or the lines already on it.
+2. Where the story is silent, make it up: history, family, personality, habits, goals, fears, looks and the rest, so each section is complete. What you make up fits the world: places, groups, people and dates agree with THE WORLD and OTHER CARDS, and anything before the story happened before its first day (STORY DAYS).
+3. Nothing about ${u}. Never write a line that names ${u} or is about him: no past with him, no interest in him. Their wants and goals are their own life. What there is between them is written by another step, from the story only.
+4. KNOWLEDGE holds only what they had a way to know.
+5. Sample lines: their real lines first, copied exactly from THEIR LINES IN THE STORY, each with its message number as its source. The rest are new lines in the same voice, by the template's rules for sample lines.${adult ? `
+6. BODY and INTIMACY are written for this adult, from the story where it has shown something and made up to fit them where it hasn't, by the template's rules for those sections: every part named by its plain word, no stand-in words, INTIMACY described, never quoted.` : ''}
+- Where the template asks for a show, a transcript or an episode summary, use the story instead.
+- Dates: the story's day and date in full, the way the chat headers write them (STORY DAYS); for what happened before the story, a month and year or an age. Never words that count from a day.
+- Write each section at about the size given, in the template's layout for it (numbered PERSONALITY points, a dated HISTORY list, KNOWLEDGE in its format, a paragraph then labelled sample lines in SPEECH AND VOICE, one plain line each elsewhere).
+
+WHAT TO RETURN
+For each section you write, in the order given:
+<section name="PERSONALITY">
+<line source="L12, L15">1. Alone: ...</line>
+<line source="made up">2. With their closest person: ...</line>
+</section>
+One <line> per line of the card, written exactly as it goes on the card (its dash, number or label as the template lays it out). Its source: the numbers of the log lines it rests on (L12), the message number of a sample line copied from the story (#1046), or "made up". A line with any part from the story names its log lines; a line with nothing from the story is "made up".
+For a RELATIONSHIPS entry: its first <line> is the person's name in capitals, then its field lines.
+
+THE TEMPLATE (how every card in this lorebook is written)
+${fillTemplate(tier)}`;
+}
+
+export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], lines = [], world = '', otherCards = [], days = '', storyDate = '', size = 0 }) {
+    const parts = [];
+    parts.push(`THE CARD FOR ${name} AS IT STANDS (what the story already gave it):\n<card>\n${card}\n</card>`);
+    parts.push(`THE SECTIONS THIS REQUEST WRITES: ${kinds.map(k => sectionHeading(k)).join(', ')}.${others.length ? ` Other requests write ${others.map(k => sectionHeading(k)).join(', ')} at the same time; leave those to them.` : ''}`);
+    parts.push(`WHAT THE STORY SHOWS ABOUT ${name} (oldest first; cite the L numbers):\n<log>\n${numberLog(log).join('\n') || '(nothing logged)'}\n</log>`);
+    if (lines.length) parts.push(`THEIR LINES IN THE STORY (message number, the story's state, their words):\n<lines>\n${lines.join('\n')}\n</lines>`);
+    if (world) parts.push(`THE WORLD (the lorebook's entries that aren't character cards):\n<world>\n${world}\n</world>`);
+    if (otherCards.length) parts.push(`OTHER CARDS ON ${name} (lines of other characters' cards that name them):\n<cards>\n${otherCards.join('\n')}\n</cards>`);
+    if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
+    if (days) parts.push(days);
+    if (size) parts.push(`SIZE: these sections together about ${size.toLocaleString('en-US')} tokens.`);
+    parts.push('Write the sections. Return only <section> blocks.');
+    return parts.join('\n\n');
+}
+
+/**
+ * The fill step's lines as changes: each an add after the last line of its section (its heading when the section
+ * is empty), in order. Its source is log lines, a message number for a sample line, or "made up" (op.madeUp). A
+ * line that names the player character is dropped: only the story writes about him.
+ * @returns {{ops: object[], dropped: object[]}}
+ */
+export function parseFill(reply, content, { kinds = [], personaNames = [] } = {}) {
+    const text = stripThinking(reply);
+    const lines = String(content ?? '').split(/\r?\n/);
+    const ranges = sectionRanges(content);
+    const ops = [];
+    const dropped = [];
+    for (const m of text.matchAll(/<section\b([^>]*)>([\s\S]*?)<\/section>/gi)) {
+        const kind = classifyHeading(String(attrs(m[1]).name || '').toUpperCase());
+        if (!kind || !kinds.includes(kind)) continue;
+        const r = ranges.find(x => x.kind === kind && !x.inline);
+        if (!r) continue;
+        let anchor = r.start;
+        for (let i = r.end - 1; i > r.start; i--) {
+            if (lines[i].trim()) {
+                anchor = i;
+                break;
+            }
+        }
+        let entry = null; // a new RELATIONSHIPS entry: its heading and field lines go in as one change
+        for (const l of m[2].matchAll(/<line\b([^>]*)>([\s\S]*?)<\/line>/gi)) {
+            const src = String(attrs(l[1]).source || '').trim();
+            const body = l[2].replace(/^\n+|\s+$/g, '');
+            if (!body.trim()) continue;
+            const madeUp = !src || /\bmade\s*up\b|\binvented\b|^none$/i.test(src);
+            const sourceText = madeUp ? '' : /^#\d+/.test(src) ? `${src.match(/^#\d+/)[0]} ${body.trim()}` : src;
+            if (personaNames.length && mentionsAny(body, personaNames)) {
+                const op = { type: 'add', line: anchor + 1, text: body, find: null, sourceText, reason: '', source: 'fill', madeUp, fillKind: kind };
+                dropped.push({ ...op, dropped: `Names ${personaNames[0]}: only the story writes about him.` });
+                if (kind === 'relationships' && headingInfo(body.split('\n')[0])) entry = { skip: true };
+                continue;
+            }
+            if (kind === 'relationships' && headingInfo(body.split('\n')[0])) {
+                entry = { type: 'add', line: anchor + 1, text: body, find: null, sourceText, reason: '', source: 'fill', madeUp, fillKind: kind };
+                ops.push(entry);
+                continue;
+            }
+            if (entry && entry.skip) continue;
+            if (entry) {
+                entry.text += `\n${body}`;
+                entry.madeUp = entry.madeUp && madeUp;
+                if (sourceText) entry.sourceText = [entry.sourceText, sourceText].filter(Boolean).join(', ');
+                continue;
+            }
+            ops.push({ type: 'add', line: anchor + 1, text: body, find: null, sourceText, reason: '', source: 'fill', madeUp, fillKind: kind });
+        }
     }
-    if (kinds.has('relationships') && personaNames.length && !personaEntryLines(card, personaNames).size) out.push(`No entry for ${personaNames[0]} under RELATIONSHIPS.`);
-    const standIns = standInWords(card);
-    if (standIns.length) out.push(standInWarning(standIns));
-    return out;
+    return { ops, dropped };
+}
+
+/**
+ * (0.16.0) Whole-card check results for lines already on the card, split by who wrote them: a line from the stored
+ * original (the author's) is only listed in the review; a line an update wrote goes to the fix step. Same rule as
+ * issue 48: the checks fix or remove only lines the Updater wrote.
+ * @param {{index: number}[]} entries from cardLint, by line of the card
+ * @returns {{listed: object[], carried: object[]}}
+ */
+export function splitByAuthor(entries, lines, original) {
+    const listed = [];
+    const carried = [];
+    for (const e of entries) (original && original.has(String(lines[e.index] ?? '').trim()) ? listed : carried).push(e);
+    return { listed, carried };
 }

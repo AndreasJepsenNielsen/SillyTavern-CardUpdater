@@ -124,19 +124,51 @@ For someone who has turned up in the story but has no card yet. Open **New cards
 the people who speak on screen (`[Name] (State):` labels) or have an NPC agenda row and have no card in the chosen
 lorebook, most seen first. You can also type a name. Tick them and click **Draft new cards**.
 
-For each one, Card Updater reads the whole story into their log, collects their own lines (with the state the story
-gave them) and their notebook rows, and writes a card from those only: nothing invented, sections the story gives
-nothing for left out, the tier (minor, supporting, lead) and its size chosen from how much the story has on them, and
-sample lines taken from what they actually said. It follows the card template (v12, built in; paste another one under
-**Card template for new cards** in the settings to use that instead) and the layout of another card in the lorebook.
-The card gets a CANON POINT stamped with the current story date. Code warns when the new card has no BODY section
-(unless IDENTITY gives an age under 18) and when it uses a stand-in for a body part ("the pink of her", "down there").
+(0.16.0) A new card goes through the same pipeline as an update, from a skeleton built in code: the name as a lead,
+every lead heading of the built-in template (v13) in its order, and your character's entry with its Now, Wants,
+Hides, Speech, Knows and Shared history labels. The whole story is read into their log, the update calls write
+what the chat shows (each line with its source, checked like any update), the portrait writes the Now, Wants,
+Hides and Speech of your entry, and then a **fill** step writes the rest as if you had asked for a new character:
 
-A check reads the card against the story for anything invented, wrong, missing or against the template, and sends
-it back once to be fixed. You review the card as editable text, pick the lorebook, title and keys, and **Save as a
-new entry**. The entry copies its lorebook settings (position, order, vectorized and the rest) from a card already in
-that lorebook, so it triggers like the others, and Card Slicer slices it like any card. Its log is kept, so later
-updates continue from there.
+- What the chat shows goes in as it happened, with its message as the source. What it doesn't show is made up,
+  and nothing made up may contradict the chat.
+- It fits the world: fill reads the lorebook's other entries (not the cards, up to about 6,000 tokens), the lines on
+  other cards that name this person, and the story days.
+- Nothing is made up about your character. A fill line naming him is dropped by code; his entry's Now, Wants, Hides
+  and Speech come only from the portrait, from the chat.
+- KNOWLEDGE holds nothing they had no way to know.
+- Sample lines are their own lines from the chat first, quoted; the rest written new in the same voice.
+- BODY and INTIMACY are filled for every adult. An IDENTITY age under 18 means neither section.
+- Aim: 4,000 to 5,000 tokens, with the lead setting as the ceiling.
+
+Fill runs in waves: IDENTITY, HISTORY, KNOWLEDGE and RELATIONSHIPS first, then the other sections in five parts
+side by side. The calls get the v13 rules word for word, except these, which don't apply to a card built in a fixed
+layout: the paragraph on choosing sections by tier, "When trimming a card, cut lines, never whole sections.",
+"MANNERISMS — now part of SMALL HABITS above.", the line on character-specific sections (those are yours to add),
+and the other tiers' size paragraphs.
+
+In the review every fill line has a **made up** badge, or **from the chat** when it names a message. A made-up line
+skips only the "needs a quote" checks; the others still run (one event per line, date order, near-repeats, stand-in
+words, the v13 checks). The saved card carries no marker. Sections that got nothing, and field labels with nothing
+after them, are left out when it is saved. The card gets the normal CANON POINT stamp ("updated with the story up to
+Day N - …"). **Save** creates the entry in the first lorebook that holds cards; it copies its lorebook settings from
+a card already there, so it triggers like the others, and Card Slicer slices it like any card. Its log is kept, so
+later updates continue from there.
+
+### Sections a card lacks
+
+(0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the
+template's order and the card's own heading style, and the fill step writes it like on a new card, fitting the rest
+of the card (BODY and INTIMACY included for adults). Everything else on an existing card stays as strict as before:
+every new or changed line needs its source, and nothing is made up in a section that already has content. A created
+section that got nothing is left out when the card is saved.
+
+### The v13 checks
+
+(0.16.0) Whole-card checks for the v13 rules: quotes in LIMITS, PERSONALITY, INTIMACY and the Now, Wants, Hides and
+Speech lines; "always", "every time" and the like in SMALL HABITS; "cutting", "witty", "one-liner" and the like outside speech;
+dashes in speech and LIMITS lines. Like every whole-card check, they fix only lines the Updater wrote. A line from
+your stored original is listed in the review and never changed.
 
 ## The GM's Notebook
 
