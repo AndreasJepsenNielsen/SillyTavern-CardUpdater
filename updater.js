@@ -4197,8 +4197,12 @@ const TIER_PARAS = {
     minor: 'Minor — appears occasionally',
 };
 
-/** The v13 template as the fill step gets it: word for word, without the parts listed above or the other tiers. */
-export function fillTemplate(tier = 'lead') {
+/**
+ * The v13 template as the fill step gets it: word for word, without the parts listed above or the other tiers.
+ * (0.17.6) Given the sections one request writes, it keeps the general rules, those sections' own paragraphs and the
+ * final checks, and leaves the other sections' paragraphs to the requests that write them.
+ */
+export function fillTemplate(tier = 'lead', kinds = null) {
     let t = CARD_TEMPLATE;
     for (const x of FILL_LEFT_OUT) t = t.replace(x, '');
     for (const [k, head] of Object.entries(TIER_PARAS)) {
@@ -4208,7 +4212,20 @@ export function fillTemplate(tier = 'lead') {
         const end = t.indexOf('\n\n', at);
         t = t.slice(0, at) + t.slice(end + 2);
     }
-    return t;
+    if (!kinds || !kinds.length) return t;
+    const lines = t.split('\n');
+    const start = lines.findIndex(l => /^SECTIONS\s*$/.test(l));
+    const end = lines.findIndex(l => /^FINAL CHECKS\b/.test(l));
+    if (start < 0 || end < start) return t;
+    let keep = true;
+    const mid = [];
+    for (const l of lines.slice(start + 1, end)) {
+        const h = l.match(/^([A-Z][A-Z ]{2,}?)\s+—/);
+        const kind = h ? classifyHeading(h[1].trim()) : null;
+        if (kind) keep = kinds.includes(kind);
+        if (keep) mid.push(l);
+    }
+    return [...lines.slice(0, start + 1), ...mid, ...lines.slice(end)].join('\n');
 }
 
 /** The fill step's waves: the facts first, then the rest side by side, each reading the facts. */
@@ -4240,7 +4257,7 @@ export function fillBudget(part, kinds, { cardTokens: now = 0, target = 4500, ti
     return Math.max(60, Math.round(mine * Math.min(1.3, left / all)));
 }
 
-export function fillSystemPrompt(name, userName, { newCard = true, tier = 'lead', adult = true } = {}) {
+export function fillSystemPrompt(name, userName, { newCard = true, tier = 'lead', adult = true, kinds = null } = {}) {
     const u = userName || 'the player character';
     return `You write sections of the character card for ${name}, someone in a long-running roleplay. ${newCard
         ? `${name} has no card yet. Write as if the player had asked for a new ${tier} character to be made for them: a complete card, every section filled.`
@@ -4267,8 +4284,8 @@ For each section you write, in the order given:
 One <line> per line of the card, written exactly as it goes on the card (its dash, number or label as the template lays it out). Its source: the numbers of the log lines it rests on (L12), the message number of a sample line copied from the story (#1046), or "made up". A line with any part from the story names its log lines; a line with nothing from the story is "made up".
 For a RELATIONSHIPS entry: its first <line> is the person's name in capitals, then its field lines.
 
-THE TEMPLATE (how every card in this lorebook is written)
-${fillTemplate(tier)}`;
+THE TEMPLATE (how every card in this lorebook is written${kinds && kinds.length ? '; the sections other requests write are left out' : ''})
+${fillTemplate(tier, kinds)}`;
 }
 
 export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], lines = [], world = '', otherCards = [], days = '', storyDate = '', size = 0, scenes = '', looks = [], missing = [], trackers = '', notebook = [] }) {

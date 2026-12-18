@@ -187,6 +187,13 @@ notebook source matches its line more loosely. For a character the story brought
 temptation, APPEARANCE says plainly what makes them good to look at. A new card's final read starts one thinking
 level lower (it ran out of room at the setting on every run).
 
+(0.17.6) Cheaper, and keeps more. Made-up lines skip the check against the log (code checks still run on them). A
+soft problem on a made-up line (too long, retells an event, says the same as another line, from one occasion, speech
+not quoted) is shown in the review and the line stays ticked; only hard problems (stand-in words, quotes not in the
+chat, clock times, the template's rules) go to the fix step. Each fill request gets the template's general rules, its
+own sections' paragraphs and the final checks, word for word, not the other sections' paragraphs. The fix step and the
+final read, on updates too, think one level below the update setting.
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the

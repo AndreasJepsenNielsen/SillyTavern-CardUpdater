@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.17.5'; // keep in step with manifest.json
+const VERSION = '0.17.6'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -777,7 +777,7 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
         const adult = !(age !== null && age < 18);
         const parts = wave.map(p => (adult ? p : p.filter(k => k !== 'body' && k !== 'intimacy'))).filter(p => p.length);
         const isLooks = part => part.includes('appearance') || part.includes('body');
-        const ask = (part, split = true, missing = []) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult }), fillUserPrompt({
+        const ask = (part, split = true, missing = []) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult, kinds: part }), fillUserPrompt({
             name: card.title, card: after.text, kinds: part, others: kinds.filter(k => !part.includes(k)), log: job.log,
             lines: part.includes('speech') || part.includes('personality') ? lines : [], world, otherCards,
             scenes: isLooks(part) ? scenes : '', looks: isLooks(part) ? looks : [], missing, trackers: job.trackers || '', notebook: job.notebook || [],
@@ -1266,7 +1266,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     const settle2 = p => p.then(r => ({ r }), e => ({ e }));
     const coherenceAsk = doCoherence ? settle2(sendWithRetry(s, coherenceSystemPrompt(c.name1), coherenceUserPrompt({
         card: numberAfter(aft, likely), title: card.title, storyDate: job.storyDate, days: job.days,
-    }), { signal, reasoning: job.isNew ? (LOWER[s.updateThinking] || 'low') : s.updateThinking, model: s.updateModel, step: 'coherence', calls, onProgress: progress('reading the whole card as it will be') })) : null; // (0.17.5) a new card's final read thinks one level lower: at the setting it ran out of room every run
+    }), { signal, reasoning: LOWER[s.updateThinking] || 'low', model: s.updateModel, step: 'coherence', calls, onProgress: progress('reading the whole card as it will be') })) : null; // (0.17.6) the final read thinks one level lower on every card: at the setting it ran out of room and was sent again
     const cutAsk = cands.length ? settle2(sendWithRetry(s, cutSystemPrompt(c.name1), cutUserPrompt({
         card: numberAfter(aft, likely), title: card.title, candidates: cands, tokens: size.tokens, limit: tier.limit, entryTokens: size.entryTokens, entryCap: size.entryCap,
     }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'cut', calls, onProgress: progress('choosing what to cut for size') })) : null;
@@ -1397,12 +1397,21 @@ function codeCheck(job, ops) {
             if (k.length) op.lintKinds = k;
         }
         const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
-        const all = [...w.problems, ...(onOps.get(op.id) || []).filter(t => !w.problems.includes(t))];
+        let all = [...w.problems, ...(onOps.get(op.id) || []).filter(t => !w.problems.includes(t))];
+        // (0.17.6) On a made-up line, a soft problem (long, retells an event, says the same as a line, one occasion,
+        // speech not quoted) is shown in the review and goes nowhere: the fix step drops made-up lines more than it
+        // mends them. Hard ones (stand-in words, quotes, clock times, the template's rules) still go to the fix step.
+        if (op.madeUp) {
+            op.softWarnings = all.filter(t => SOFT_RE.test(t));
+            all = all.filter(t => !SOFT_RE.test(t));
+        }
         if (all.length) op.codeProblems = all;
         else delete op.codeProblems;
     }
     return { carried, listed };
 }
+
+const SOFT_RE = /^(?:Retells the|The new line is \d+ words long|Says the same thing as line|Built from one occasion|Records what was said without their words|Gives what was said in other words|From one day only)/;
 
 /** Whether a change still fails a check: one the code finds, or one the check step found and no fix answered. */
 function failing(op) {
@@ -1568,7 +1577,8 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const personaNames = nameVariants(c.name1 || '');
     const say = what => status?.text(`${title} (${counter}): ${what}… ${elapsed()}`);
     // The rewrite of how they are with the player character comes from the scenes, not the log, so the log check skips it.
-    const live = firstOps.filter(op => !op.invalid && op.source !== 'dates' && op.source !== 'portrait');
+    // (0.17.6) Nor made-up lines: "is it in the log" can't apply to them. Code checks still run on them.
+    const live = firstOps.filter(op => !op.invalid && op.source !== 'dates' && op.source !== 'portrait' && !op.madeUp);
     let ops = firstOps;
     // Stances from the log that no change puts on the card (checked in code, so it holds even when the check misses it).
     out.stances = missingStances(job.stances || [], cardAfter(job.content, firstOps.filter(o => !o.invalid)).text, personaNames);
@@ -1702,7 +1712,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                 stale: p.stale || [], missing: p.missing || [], notebook: job.notebook, stances: p.stances || [],
                 lint: p.lint || [], before: p.before || [], changeDay: Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : '',
                 tokens: job.tokens, limit: job.limit, days: job.days, round,
-            }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fix', stepLabel: fixParts.length > 1 ? `${base} (part ${k + 1} of ${fixParts.length})` : base, calls: job.calls, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') }); }), signal);
+            }), { signal, reasoning: LOWER[s.updateThinking] || 'low', model: s.updateModel, step: 'fix', stepLabel: fixParts.length > 1 ? `${base} (part ${k + 1} of ${fixParts.length})` : base, calls: job.calls, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') }); }), signal);
             out.raws.push([round === 1 ? 'Fix reply' : 'Fix reply, second round', fixReply]);
         } catch (err) {
             if (signal?.aborted) throw err;
@@ -1833,7 +1843,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         out.missingLeft = out.missing.filter((m, k) => !ops.some(o => !o.invalid && o.source === 'missing' && (o.missingFor || []).includes(k + 1)));
 
         // The check of what this round wrote.
-        const recheck = ops.filter(o => revisedIds.has(o.id) && !o.invalid && o.source !== 'portrait');
+        const recheck = ops.filter(o => revisedIds.has(o.id) && !o.invalid && o.source !== 'portrait' && !o.madeUp);
         for (const op of recheck) if (op.type !== 'add' && restIdx.has(op.index)) op.restsOnEnded = true;
         if (!recheck.length || !s.checkDrafts) continue;
         say(round === 1 ? 'checking the fixes' : 'checking the last fixes');

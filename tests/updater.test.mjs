@@ -2420,9 +2420,34 @@ test('0.17.5: a fill line whose source names nothing in the log is made up; note
     const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     assert.ok(index.includes("if (!o.madeUp && !String(o.sourceText || '').trim()) o.madeUp = true;"));
     assert.equal(U.expandSource('L270', ['- a', '- b']), '', 'an L-number past the log expands to nothing');
-    assert.ok(index.includes("reasoning: job.isNew ? (LOWER[s.updateThinking] || 'low') : s.updateThinking, model: s.updateModel, step: 'coherence'"));
+    assert.ok(index.includes("reasoning: LOWER[s.updateThinking] || 'low', model: s.updateModel, step: 'coherence'"));
     const nb = ['[R] Maren heard from Leon (Day 104): he says he never had the time for manners, stands a whole night, and hears heartbeats'];
     assert.equal(U.expandNotebook('Notebook 23', '- Leon has not had much time to learn manners (him, Day 104 - Thursday 25 March 1148).', nb), nb[0]);
     assert.ok(U.fillSystemPrompt('Maren', 'Leon').includes('APPEARANCE says plainly what makes them good to look at, never only what is plain about them or hedged'));
+});
+
+// ---------------------------------------------------------------- 0.17.6: cheaper and keeps more
+
+test('0.17.6: each fill request gets the general rules, its own sections and the final checks, word for word', async () => {
+    const { CARD_TEMPLATE } = await import('../template.js');
+    const t = U.fillTemplate('lead', ['appearance', 'body']);
+    assert.ok(t.includes('\nAPPEARANCE —') && t.includes('\nBODY —') && t.includes('HOW TO WRITE THESE CARDS') && t.includes('\nFINAL CHECKS'));
+    assert.ok(!t.includes('\nPERSONALITY —') && !t.includes('\nSPEECH AND VOICE —') && !t.includes('\nRELATIONSHIPS —'));
+    assert.ok(t.length < U.fillTemplate('lead').length * 0.7);
+    const own = new Set(CARD_TEMPLATE.split('\n'));
+    for (const line of t.split('\n').filter(x => x.trim())) assert.ok(own.has(line), line.slice(0, 60));
+    const sys = U.fillSystemPrompt('Maren', 'Leon', { kinds: ['personality'] });
+    assert.ok(sys.includes('\nPERSONALITY —') && !sys.includes('\nBODY —') && sys.includes('the sections other requests write are left out'));
+});
+
+test('0.17.6: made-up lines skip the log check; their soft problems are shown, never sent to the fix step; the fix thinks one level lower', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes("op.source !== 'portrait' && !op.madeUp);") && index.includes("o.source !== 'portrait' && !o.madeUp);"));
+    assert.ok(index.includes('op.softWarnings = all.filter(t => SOFT_RE.test(t));'));
+    assert.ok(index.includes("reasoning: LOWER[s.updateThinking] || 'low', model: s.updateModel, step: 'fix'"));
+    const SOFT_RE = /^(?:Retells the|The new line is \d+ words long|Says the same thing as line|Built from one occasion|Records what was said without their words|Gives what was said in other words|From one day only)/;
+    for (const t of ['Retells the Day 104 event, also in LEON.', 'The new line is 78 words long.', 'Says the same thing as line 91 ("x").']) assert.ok(SOFT_RE.test(t), t);
+    for (const t of ['Stand-in for a body part: the pink of her.', 'Quote not in the chat: "x".', 'Clock time: 3 PM.']) assert.ok(!SOFT_RE.test(t), t);
 });
 
