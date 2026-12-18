@@ -4004,7 +4004,9 @@ export function identityAge(card) {
     // It is a list when two or more lines are numbered and the first number is 1; a lone "17. Lives with her mother." is an age.
     let body = lines.slice(r.start, r.end);
     const nums = body.map(l => (l.match(/^\s*(\d{1,2})[.)]\s/) || [])[1]).filter(Boolean);
-    if (nums.length >= 2 && nums[0] === '1') body = body.map(l => l.replace(/^(\s*)\d{1,2}[.)]\s+/, '$1- '));
+    const list = nums.length >= 2 && nums[0] === '1';
+    // A leading 1 to 4 is never a character's age either: it is the list's number.
+    body = body.map(l => (list || /^\s*[1-4][.)]\s/.test(l) ? l.replace(/^(\s*)\d{1,2}[.)]\s+/, '$1- ') : l));
     const text = body.join('\n');
     for (const re of AGE_RES) {
         const m = text.match(re);
