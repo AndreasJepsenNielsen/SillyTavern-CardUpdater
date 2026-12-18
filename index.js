@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.17.2'; // keep in step with manifest.json
+const VERSION = '0.17.3'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -780,7 +780,7 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
         const ask = (part, split = true, missing = []) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult }), fillUserPrompt({
             name: card.title, card: after.text, kinds: part, others: kinds.filter(k => !part.includes(k)), log: job.log,
             lines: part.includes('speech') || part.includes('personality') ? lines : [], world, otherCards,
-            scenes: isLooks(part) ? scenes : '', looks: isLooks(part) ? looks : [], missing,
+            scenes: isLooks(part) ? scenes : '', looks: isLooks(part) ? looks : [], missing, trackers: job.trackers || '', notebook: job.notebook || [],
             days: job.days, storyDate: job.storyDate,
             size: fillBudget(part, kinds, { cardTokens: approxTokens(after.text.length), target: card.virtual ? 4500 : 0, tier: job.tier.tier }),
         }), {
@@ -1616,8 +1616,9 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         out.missing = [...new Set(checked.missing)];
         for (const p of checked.problems) {
             const op = live.find(o => o.id === p.id);
-            // (0.16.0) A made-up line has no source by design: "unsupported" isn't a problem for it.
-            if (op && op.madeUp && p.kind === 'unsupported') continue;
+            // (0.16.0) A made-up line has no source by design: "unsupported" isn't a problem for it. (0.17.3) Nor for
+            // any fill line: the fill step may go beyond its sources where the story is silent.
+            if (op && op.source === 'fill' && p.kind === 'unsupported') continue;
             // (0.16.1) Any other finding on a made-up line goes to the review, where the line comes unticked: never
             // to the fix step or the gate, which can only give it a source or drop it. (0.17.1) The same for every
             // line of the fill step: it writes where the story is silent, so the check's findings are the player's call.
@@ -1845,7 +1846,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             let n = 0;
             for (const p of again.problems) {
                 const op = recheck.find(o => o.id === p.id);
-                if (!op || (op.madeUp && p.kind === 'unsupported')) continue;
+                if (!op || (op.source === 'fill' && p.kind === 'unsupported')) continue;
                 if (op.source === 'fill') {
                     (op.madeUpFound ||= []).push({ kind: p.kind, text: p.text });
                     continue;
@@ -2162,7 +2163,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             ? `<div class="menu_button cu-save disabled" title="Something ticked fails a check.">Save blocked</div>`
             : '<div class="menu_button cu-save">Save ticked changes</div>';
         const guardHtml = guard.reasons.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Nothing that fails a check is saved:</b></div>${guard.reasons.map(r => `<div class="cu-warn">• ${esc(r)}</div>`).join('')}</div>` : '';
-        html += `${guardHtml}<div class="cu-row cu-buttons">${saveHtml}<div class="menu_button cu-mark" title="Saves nothing; next time the update starts after these log lines.">Mark log lines as done without saving</div><div class="menu_button cu-report" title="Saves the card as it will be, every change and why, and every model reply to a text file.">Save run report</div></div>${tail}`;
+        html += `${guardHtml}<div class="cu-row cu-buttons">${saveHtml}<div class="menu_button cu-tick-all" title="Ticks every change that can be ticked (not blocked or unplaceable ones).">Tick all</div><div class="menu_button cu-untick-all">Untick all</div><div class="menu_button cu-mark" title="Saves nothing; next time the update starts after these log lines.">Mark log lines as done without saving</div><div class="menu_button cu-report" title="Saves the card as it will be, every change and why, and every model reply to a text file.">Save run report</div></div>${tail}`;
         block.html(html);
         block.find('[data-accept]').on('change', function () {
             const it = items[Number(this.dataset.accept)];
@@ -2173,6 +2174,13 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             it.accept = this.checked;
             render();
         });
+        // (0.17.3) Tick or untick every change at once; blocked, locked and unplaceable ones stay as they are.
+        const tickAll = (on) => {
+            for (const it of items) if (!it.locked && !it.blocked && !it.op.invalid) it.accept = on;
+            render();
+        };
+        block.find('.cu-tick-all').on('click', () => tickAll(true));
+        block.find('.cu-untick-all').on('click', () => tickAll(false));
         block.find('[data-edit]').on('change', function () {
             const it = items[Number(this.dataset.edit)];
             const value = this.value.replace(/\s+$/, '');

@@ -931,6 +931,8 @@ export function fixSystemPrompt(userName, { portrait = false } = {}) {
 
 ${updateRules(u, { portrait, stale: false })}
 
+A change marked MADE UP was written on purpose where the story is silent, to fill the card: never drop it or cut parts of it for having no source. Fix only the rule it breaks, in its own words otherwise.
+
 WHAT TO RETURN
 For each change the checker flagged, return one of these:
 - a corrected version, with op set to the change's number. It may change a different line or be a different kind of change (for example an edit of the line that already covers the event instead of a new line):
@@ -3998,7 +4000,12 @@ export function identityAge(card) {
     const lines = String(card ?? '').split(/\r?\n/);
     const r = sectionRanges(card).find(x => x.kind === 'identity');
     if (!r) return null;
-    const text = lines.slice(r.start, r.end).join('\n');
+    // (0.17.3) A numbered line's own number is not an age ("1. Nineteen years old" is nineteen, not one).
+    // It is a list when two or more lines are numbered and the first number is 1; a lone "17. Lives with her mother." is an age.
+    let body = lines.slice(r.start, r.end);
+    const nums = body.map(l => (l.match(/^\s*(\d{1,2})[.)]\s/) || [])[1]).filter(Boolean);
+    if (nums.length >= 2 && nums[0] === '1') body = body.map(l => l.replace(/^(\s*)\d{1,2}[.)]\s+/, '$1- '));
+    const text = body.join('\n');
     for (const re of AGE_RES) {
         const m = text.match(re);
         if (!m) continue;
@@ -4239,12 +4246,15 @@ THE TEMPLATE (how every card in this lorebook is written)
 ${fillTemplate(tier)}`;
 }
 
-export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], lines = [], world = '', otherCards = [], days = '', storyDate = '', size = 0, scenes = '', looks = [], missing = [] }) {
+export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], lines = [], world = '', otherCards = [], days = '', storyDate = '', size = 0, scenes = '', looks = [], missing = [], trackers = '', notebook = [] }) {
     const parts = [];
     parts.push(`THE CARD FOR ${name} AS IT STANDS (what the story already gave it):\n<card>\n${card}\n</card>`);
     parts.push(`THE SECTIONS THIS REQUEST WRITES: ${kinds.map(k => sectionHeading(k)).join(', ')}.${others.length ? ` Other requests write ${others.map(k => sectionHeading(k)).join(', ')} at the same time; leave those to them.` : ''}`);
     parts.push(`WHAT THE STORY SHOWS ABOUT ${name} (oldest first; cite the L numbers):\n<log>\n${numberLog(log) || '(nothing logged)'}\n</log>`);
     if (lines.length) parts.push(`THEIR LINES IN THE STORY (message number, the story's state, their words):\n<lines>\n${lines.join('\n')}\n</lines>`);
+    // (0.17.3) The game's own rows about them: what they look like now, why they are in the story, who knows what.
+    if (trackers) parts.push(`THE GAME'S TRACKER ROWS ABOUT ${name} FROM THE LATEST TURN:\n<trackers>\n${trackers}\n</trackers>`);
+    if (notebook.length) parts.push(`THE GAME'S NOTEBOOK LINES NAMING ${name}:\n<notebook>\n${notebook.join('\n')}\n</notebook>`);
     if (world) parts.push(`THE WORLD (the lorebook's entries that aren't character cards):\n<world>\n${world}\n</world>`);
     if (otherCards.length) parts.push(`OTHER CARDS ON ${name} (lines of other characters' cards that name them):\n<cards>\n${otherCards.join('\n')}\n</cards>`);
     if (scenes) parts.push(`THE SCENES ${name} IS IN (what the story shows of their looks goes in as it is):\n<scenes>\n${scenes}\n</scenes>`);

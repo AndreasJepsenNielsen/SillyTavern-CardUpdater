@@ -172,6 +172,11 @@ story is silent, looks follow why the story brought them in: brought in as a mat
 as striking as that role needs beside the others in it. Code checks that BODY names breasts or chest, nipples, between
 the legs and skin, and APPEARANCE names face, hair, eyes and height or build; what is missing goes back once.
 
+(0.17.3) The review has **Tick all** and **Untick all** (blocked and unplaceable changes stay as they are). A numbered
+IDENTITY line ("1. Nineteen years old") no longer reads as an age of one, which had left BODY and INTIMACY out. The
+check's "not in the log" is never a finding on a fill line, and the fix step never drops a made-up line for having no
+source. The fill step reads the game's tracker rows and notebook lines about the character.
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the

@@ -2354,3 +2354,22 @@ test('0.17.2: looks get their own request, the story\'s scenes and the other lea
     assert.ok(!/beautiful|always attractive/i.test(sys.split('THE TEMPLATE (how every card')[0]), 'no blanket beauty rule');
 });
 
+test('0.17.3: the review has Tick all and Untick all, which leave blocked and unplaceable changes alone', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes('cu-tick-all') && index.includes('cu-untick-all') && index.includes('if (!it.locked && !it.blocked && !it.op.invalid) it.accept = on;'));
+});
+
+test('0.17.3: a numbered IDENTITY line\'s own number is not an age; the fix keeps made-up lines; fill reads the game\'s rows', async () => {
+    const card = (id) => `X — Lead character\n\nIDENTITY\n${id}\n\nAPPEARANCE\n- x`;
+    assert.equal(U.identityAge(card('1. Nineteen years old, the only daughter.\n2. Unwed.')), 19);
+    assert.equal(U.identityAge(card('1. Sixteen, a junior.')), 16);
+    assert.ok(!U.missingKinds(card('1. Nineteen years old.'), 'lead').length || U.missingKinds(card('1. Nineteen years old.'), 'lead').includes('body'), 'an adult still gets BODY');
+    assert.ok(U.fixSystemPrompt('Leon').includes('A change marked MADE UP was written on purpose where the story is silent, to fill the card: never drop it'));
+    const up = U.fillUserPrompt({ name: 'Maren', card: 'C', kinds: ['appearance'], trackers: 'Maren | body: a dark green wool dress', notebook: ['[R] Godfrey read the letter.'] });
+    assert.ok(up.includes("THE GAME'S TRACKER ROWS ABOUT Maren") && up.includes('a dark green wool dress') && up.includes("THE GAME'S NOTEBOOK LINES NAMING Maren"));
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes("if (op && op.source === 'fill' && p.kind === 'unsupported') continue;") && index.includes("if (!op || (op.source === 'fill' && p.kind === 'unsupported')) continue;"));
+});
+
