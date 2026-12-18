@@ -177,6 +177,11 @@ IDENTITY line ("1. Nineteen years old") no longer reads as an age of one, which 
 check's "not in the log" is never a finding on a fill line, and the fix step never drops a made-up line for having no
 source. The fill step reads the game's tracker rows and notebook lines about the character.
 
+(0.17.4) A fill block written as `<PERSONALITY>` is read. The fix step can no longer turn a new line into an edit of
+the heading it goes under. A fill line whose source the fix withdrew is checked as made up. A Knows line from a notebook
+line needs no message quote. BODY is checked against every item the template lists for it: nipple colour, pubic hair,
+the lips (shape and colour) or the cock (cut or uncut) and balls, ass, skin, how arousal shows, how marks show.
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the

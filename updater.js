@@ -923,6 +923,26 @@ export function expandSource(sourceText, log) {
     return out.join('\n');
 }
 
+/**
+ * (0.17.4) A source that names a notebook line ("Notebook 23") as that line itself: the notebook line the change's new
+ * text shares most words with. The model sees the notebook without its numbers, so the number can't be looked up.
+ */
+export function expandNotebook(sourceText, newText, notebook = []) {
+    const t = String(sourceText ?? '');
+    if (!notebook.length || !/\bnotebook\b/i.test(t)) return t;
+    const words = s => new Set((String(s).toLowerCase().match(/[\p{L}]{4,}/gu) || []));
+    const want = words(newText);
+    let best = null;
+    let score = 0;
+    for (const n of notebook) {
+        const w = words(n);
+        const hit = [...want].filter(x => w.has(x)).length / Math.max(1, want.size);
+        if (hit > score) { score = hit; best = n; }
+    }
+    if (!best || score < 0.5) return t;
+    return t.replace(/\bnotebook(?:\s+(?:line|row|entry))?\s*#?\d*/i, '').replace(/^[\s,;]+|[\s,;]+$/g, '').split('\n').concat(best).filter(x => x.trim()).join('\n');
+}
+
 // ---------------------------------------------------------------- fixing what the check found
 
 export function fixSystemPrompt(userName, { portrait = false } = {}) {
@@ -3436,7 +3456,7 @@ const NUM_RE = new RegExp(`\\b(?:\\d[\\d,.]*\\d|\\d|${NUM_WORDS})\\b`, 'gi');
 export function numbersIn(text) {
     const t = String(text ?? '')
         .replace(/^\s*(?:[-*•]\s*)?\d{1,2}[.)]\s/gm, ' ') // (0.17.1) a numbered list item's own number
-        .replace(new RegExp(`\\bDay\\s+\\d+(?:\\s*[-–—]\\s*(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS}))?`, 'g'), ' ')
+        .replace(new RegExp(`\\bDay\\s+\\d+(?:\\s*[-–—]\\s*(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS})(?:\\s+\\d{3,4})?)?`, 'g'), ' ') // (0.17.4) with a year
         .replace(new RegExp(`\\b(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS})(?:\\s+\\d{4})?`, 'g'), ' ')
         .replace(new RegExp(`\\b\\d{1,2}\\s+(?:${MONTHS})(?:\\s+\\d{4})?`, 'g'), ' ')
         .replace(/\btwo of\b/gi, ' ');
@@ -3613,7 +3633,10 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
                 const t = sourceTag(l);
                 return t && t.who && (/^(?:him|he|his)\b/i.test(t.text) || mentionsAny(t.text.split(/\s*,\s*/)[0], personaNames));
             });
-            if (fromHim && !sc.userQuote) problem('A Knows line from his words needs his words quoted in the source, as he said them, and must say what they say.');
+            // (0.17.4) A line of the game's notebook is its own record of what was heard or told: it backs a change
+            // without a message quote.
+            const fromNotebook = (src.notebook || []).some(n => String(op.sourceText || '').includes(n.trim()));
+            if (fromHim && !sc.userQuote && !fromNotebook) problem('A Knows line from his words needs his words quoted in the source, as he said them, and must say what they say.');
             // (0.17.1) Not on a new card, whose story often has one day with them, nor for the fill step, which
             // writes where the story is silent.
             if (isBehaviourLine(op) && !src.newCard && op.source !== 'fill') {
@@ -3625,7 +3648,7 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
             }
             // (0.13.0) What a change adds rests on the chat itself: a source line whose quoted words are in the
             // message it names.
-            if ((src.chat || []).length && (op.type === 'add' || newWordsIn(oldText, newText).length)) {
+            if ((src.chat || []).length && !fromNotebook && (op.type === 'add' || newWordsIn(oldText, newText).length)) {
                 const cq = chatQuotes(op.sourceText, src.chat);
                 if (!cq.quoted.length) {
                     problem(cq.summaryOnly
@@ -4229,7 +4252,7 @@ WHAT GOES IN
 3. Nothing about ${u}. Never write a line that names ${u} or is about him: no past with him, no interest in him. Their wants and goals are their own life. What there is between them is written by another step, from the story only: the scenes with him, what he said and what they learned about him go in his entry, never in HISTORY, KNOWLEDGE or any other section, whatever name or description stands in for him there ("the stranger", "the guest", the role he came in). Never write an entry for him.
 4. KNOWLEDGE holds only what they had a way to know.
 5. Sample lines: their real lines first, copied exactly from THEIR LINES IN THE STORY, each with its message number as its source. The rest are new lines in the same voice, by the template's rules for sample lines.${adult ? `
-6. BODY and INTIMACY are written for this adult, from the story where it has shown something and made up to fit them where it hasn't, by the template's rules for those sections: every part named by its plain word, no stand-in words, INTIMACY described, never quoted.` : ''}
+6. BODY and INTIMACY are written for this adult, from the story where it has shown something and made up to fit them where it hasn't, by the template's rules for those sections: every item the template lists for BODY, between the legs as fully as the chest; every part named by its plain word, no stand-in words; INTIMACY described, never quoted.` : ''}
 7. Looks (APPEARANCE, BODY): what the scenes show of them goes in first, as the story has it. Where the story is silent, their looks follow why the story brought them in: brought in as a match, a rival or a temptation, they are as striking as that role needs beside the others in it (HOW THE OTHER LEADS LOOK); otherwise whatever fits who they are. APPEARANCE gives their face, hair, eyes, height and build, then how they dress; BODY gives everything the template lists for it.
 - Where the template asks for a show, a transcript or an episode summary, use the story instead.
 - Dates: the story's day and date in full, the way the chat headers write them (STORY DAYS); for what happened before the story, a month and year or an age. Never words that count from a day.
@@ -4282,7 +4305,13 @@ export function parseFill(reply, content, { kinds = [], personaNames = [] } = {}
     const ops = [];
     const dropped = [];
     // (0.16.1) A reply cut off at the length limit keeps its last, unclosed section's complete lines.
-    for (const m of text.matchAll(/<section\b([^>]*)>([\s\S]*?)(?:<\/section>|(?=<section\b)|$)/gi)) {
+    // (0.17.4) A block written as <PERSONALITY>…</PERSONALITY> instead of <section name="PERSONALITY"> counts too.
+    const blocks = [...text.matchAll(/<section\b([^>]*)>([\s\S]*?)(?:<\/section>|(?=<section\b)|$)/gi)].map(m => [String(attrs(m[1]).name || ''), m[2]]);
+    for (const m of text.matchAll(/<([A-Z][A-Z ]{2,40})>([\s\S]*?)(?:<\/\1>|<\/section>|(?=<(?:section\b|[A-Z][A-Z ]{2,40}>))|$)/g)) {
+        if (/^(?:SECTION|LINE)$/i.test(m[1])) continue;
+        blocks.push([m[1], m[2]]);
+    }
+    for (const m of blocks.map(([name, body]) => [null, ` name="${name.replace(/"/g, '')}"`, body])) {
         const kind = classifyHeading(String(attrs(m[1]).name || '').toUpperCase());
         if (!kind || !kinds.includes(kind)) continue;
         const r = ranges.find(x => x.kind === kind && !x.inline);
@@ -4393,11 +4422,19 @@ export function briefOp(op) {
  */
 export function looksMissing(kind, text) {
     const t = String(text ?? '');
+    const C = '(?:pink|rosy|rose|red|brown|dark|pale|light|tan|mauve|peach|coral|dusky|black|blonde?|ginger|auburn|golden|copper|chestnut|grey|gray|white)';
+    // A colour counts for a part only in the same clause, and not when it is the colour of hair.
+    const near = (a, b) => ({ test: x => String(x).split(/[,.;:\n]/).some(cl => new RegExp(`\\b${b}\\b`, 'i').test(cl) && new RegExp(`\\b${a}\\b(?!\\W+(?:[\\w'-]+\\W+)?hair)`, 'i').test(cl)) });
+    // (0.17.4) Every item the template's BODY lists, between the legs as fully as the chest.
     const need = kind === 'body' ? [
-        ['breasts or chest', /\b(?:breast\w*|chest\w*|tits|bust\w*)\b/i],
-        ['nipples (colour and size)', /\bnipples?\b/i],
-        ['between the legs (and the hair there)', /\b(?:pubic|between (?:her|his|their) legs|pussy|cock|penis|vulva|labia|bush)\b/i],
+        ['breasts or chest (size and shape)', /\b(?:breast\w*|chest\w*|tits|bust\w*)\b/i],
+        ['nipple colour', near(C, 'nipples?')],
+        ['pubic hair (bare, trimmed or natural) and its colour', /\b(?:pubic|bush|shaved|waxed|bare between|trimmed)\b/i],
+        ['between the legs itself (for a woman the shape and colour of her lips; for a man his cock, cut or uncut, and his balls)', { test: x => near(C, '(?:lips|labia|pussy|vulva|folds)').test(x) || (/\bcock\b/i.test(x) && /\b(?:cut|uncut|circumcised|foreskin)\b/i.test(x)) }],
+        ['ass', /\b(?:ass|arse|butt\w*|backside)\b/i],
         ['skin', /\bskin\b/i],
+        ['how arousal shows (wetness, swelling, a flush and where it spreads)', /\b(?:wet\w*|slick|swell\w*|swollen)\b/i],
+        ['how marks from a mouth, teeth or a grip show and how long they last', /\b(?:marks?|bruis\w*|hickey\w*|bites?)\b/i],
     ] : kind === 'appearance' ? [
         ['face', /\b(?:face|features|jaw|cheek(?:bone)?s?|mouth|lips|nose|brows?)\b/i],
         ['hair', /\bhair\b/i],

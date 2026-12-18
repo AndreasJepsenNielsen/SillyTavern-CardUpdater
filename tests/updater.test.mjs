@@ -2342,7 +2342,7 @@ test('0.17.1: a fix that finds words of its own change rewrites the change in pl
 
 test('0.17.2: looks get their own request, the story\'s scenes and the other leads\' looks, and what the template asks for is checked', () => {
     assert.deepEqual(U.fillPlan(['appearance', 'body', 'inner']), [[['inner'], ['appearance', 'body']]]);
-    assert.deepEqual(U.looksMissing('body', 'Strong for her size, small-breasted, callused hands. Pale skin. Between her legs her hair is dark.'), ['nipples (colour and size)']);
+    assert.ok(U.looksMissing('body', 'Strong for her size, small-breasted, callused hands. Pale skin. Between her legs her hair is dark.').includes('nipple colour'));
     assert.deepEqual(U.looksMissing('appearance', 'Dresses plainly; keeps her hair braided tight.'), ['face', 'eyes', 'height or build']);
     assert.deepEqual(U.looksMissing('appearance', 'Tall and slim, a sharp jaw, grey eyes, black hair to the waist.'), []);
     assert.deepEqual(U.looksMissing('identity', 'x'), []);
@@ -2371,5 +2371,47 @@ test('0.17.3: a numbered IDENTITY line\'s own number is not an age; the fix keep
     const fs = await import('node:fs');
     const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     assert.ok(index.includes("if (op && op.source === 'fill' && p.kind === 'unsupported') continue;") && index.includes("if (!op || (op.source === 'fill' && p.kind === 'unsupported')) continue;"));
+});
+
+// ---------------------------------------------------------------- 0.17.4: the Maren run of 19 Dec, 00:29
+
+test('0.17.4: a fill block written as <PERSONALITY> is read; a day label with a year has no stray number', () => {
+    const sk = U.skeletonCard('Maren', 'Leon');
+    const { ops } = U.parseFill('<PERSONALITY>\n<line source="made up">1. Alone: up in the tower.</line>\n<line source="made up">2. With Wat: easy.</line>\n</section>\n<section name="GOALS"><line source="made up">- Keep the mews.</line></section>', sk, { kinds: ['personality', 'goals'], personaNames: ['Leon'] });
+    assert.deepEqual(ops.map(o => o.fillKind).sort(), ['goals', 'personality', 'personality']);
+    assert.equal(ops.filter(o => o.fillKind === 'personality').length, 2);
+    assert.deepEqual(U.numbersIn('- he can control blood (him, Day 104 - Thursday 25 March 1148)'), []);
+});
+
+test('0.17.4: a notebook source is the notebook line itself, and backs a Knows line without a message quote', () => {
+    const nb = ['[R] Maren has heard from Leon: he has not had much time to learn manners (Day 104)', '[R] Godfrey read the letter (Day 104)'];
+    const src = U.expandNotebook('Notebook 23', '  - he has not had much time to learn manners (him, Day 104 - Thursday 25 March 1148)', nb);
+    assert.equal(src, nb[0]);
+    assert.equal(U.expandNotebook('L2', 'x', nb), 'L2', 'no notebook named: unchanged');
+    const card = 'JULES — Lead\n\nRELATIONSHIPS\nLEON\n- Now: x.\n- Knows:\n  - plays poker (him, Day 2 - Sunday 18 May).';
+    const [op] = U.resolveOps(card, [{ id: 1, type: 'add', line: 7, find: null, source: 'update', text: '  - he has not had much time to learn manners (him, Day 39 - Saturday 21 June)', sourceText: '[R] Jules has heard from Leon: he has not had much time to learn manners (Day 39)' }], U.updatableRanges(card));
+    const nbSrc = { log: [], extra: ['[R] Jules has heard from Leon: he has not had much time to learn manners (Day 39)'], notebook: ['[R] Jules has heard from Leon: he has not had much time to learn manners (Day 39)'], chat: SRC_CHAT };
+    const p = U.opWarnings(op, { src: nbSrc, personaNames: ['Leon'] }).problems;
+    assert.ok(!p.some(x => /quotes a message|needs his words quoted|Source not in/.test(x)), p.join(' | '));
+});
+
+test('0.17.4: the fix keeps a new line new, and a fill line it strips of its source becomes made up', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes("if (target.type === 'add' && rev.type === 'edit' && rev.line === target.line && !rev.find && (headingInfo(cardLine) || /:\\s*$/.test(cardLine))) rev.type = 'add';"));
+    assert.ok(index.includes("if (target.source === 'fill' && !String(rev.sourceText || '').trim()) rev.madeUp = true;"));
+    assert.ok(index.includes('expandNotebook(expandSource(o.sourceText, job.log), o.text, job.notebook)'));
+});
+
+test('0.17.4: BODY is checked against every item the template lists, between the legs as fully as the chest', () => {
+    const maren = '- Strong and wiry rather than soft: small breasts with pale pink nipples, a flat stomach, hard thighs from riding, a firm ass.\n- Pale northern skin that flushes red easily. Brown pubic hair kept natural, full lips below a small hooded clit.\n- Arousal shows on her as a red flush; marks from a mouth show within moments and last a day.';
+    const miss = U.looksMissing('body', maren);
+    assert.ok(miss.some(m => m.startsWith('between the legs itself')), 'lips with no colour');
+    assert.ok(miss.some(m => m.startsWith('how arousal shows')), 'no wetness or swelling');
+    assert.ok(!miss.includes('nipple colour') && !miss.includes('ass') && !miss.includes('skin'));
+    const full = `${maren} Her lips are small and pink, and she gets wet and swollen fast.`;
+    assert.deepEqual(U.looksMissing('body', full), []);
+    assert.ok(!U.looksMissing('body', 'Broad chest with dark nipples, an uncut cock, heavy balls, trimmed black pubic hair, a hard ass, olive skin; hardens and swells fast; bites bruise for days.').some(m => m.startsWith('between the legs itself')), 'a man');
+    assert.ok(U.fillSystemPrompt('Maren', 'Leon').includes('between the legs as fully as the chest'));
 });
 

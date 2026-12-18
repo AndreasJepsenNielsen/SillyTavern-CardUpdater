@@ -12,7 +12,7 @@ import {
     parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet, checkLogLines, retellings, unreferencedHistory,
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
     canonOp, uncardedPeople, spokenLines, identityAge, skeletonCard, addSections, missingKinds, finishCard, fillPlan,
-    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice, looksMissing,
+    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice, looksMissing, expandNotebook,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.17.3'; // keep in step with manifest.json
+const VERSION = '0.17.4'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -1050,11 +1050,11 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     parsed.storyDate = parsed.storyDate || '';
     parsed.now = [...new Set(parsed.now)].slice(0, 15);
     parsed.none = parsed.none || replies.every(r => /<none\s*\/?>/i.test(r) && !/<change\b/i.test(r));
-    for (const o of parsed.ops) o.sourceText = expandSource(o.sourceText, job.log);
+    for (const o of parsed.ops) o.sourceText = expandNotebook(expandSource(o.sourceText, job.log), o.text, job.notebook);
     // What a change's <source> may quote: the log, the notebook, the tracker rows and the update's own "true now" lines.
     // (0.13.0) The card's lines, for a removal that names the line that already says it; where the run started
     // reading, for finding quotes in the newest messages first.
-    job.src = { newCard: !!card.virtual, log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
+    job.src = { newCard: !!card.virtual, notebook: job.notebook, log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
     const raws = asks.map((a, k) => [`Update reply (${a.name === 'persona' ? `entry for ${u}` : a.name === 'history' ? `${u}'s Shared history` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, replies[k]]);
 
@@ -1711,7 +1711,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         }
         for (const op of flagged) if (op.invalid) op.fixTried = true;
         const fx = parseOps(fixReply);
-        for (const o of fx.ops) o.sourceText = expandSource(o.sourceText, job.log);
+        for (const o of fx.ops) o.sourceText = expandNotebook(expandSource(o.sourceText, job.log), o.text, job.notebook);
         out.conflicts.push(...fx.conflicts);
         const summary = { ran: true, round, fixed: 0, dropped: 0, kept: 0, staleFixed: 0, missingAdded: 0, stancesAdded: 0, refused: 0, lintFixed: 0, beforeFixed: 0, beforeHeld: 0, staleHeld: 0 };
         // Lines written before the change (and stale lines) that the fix step kept, with a log line from that day or later.
@@ -1777,6 +1777,11 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                     rev.type = target.type;
                     rev.line = target.line;
                 }
+                // (0.17.4) A new line the fix rewrote as "change line N", where N is the line it was to go after, stays a
+                // new line: otherwise it overwrote that line (the IDENTITY heading of a new card).
+                if (target.type === 'add' && rev.type === 'edit' && rev.line === target.line && !rev.find && (headingInfo(cardLine) || /:\s*$/.test(cardLine))) rev.type = 'add';
+                // A fill line whose fix withdrew its source is made up, and is checked as one.
+                if (target.source === 'fill' && !String(rev.sourceText || '').trim()) rev.madeUp = true;
                 delete rev.ref;
                 next[next.indexOf(target)] = rev;
                 revisedIds.add(target.id);
