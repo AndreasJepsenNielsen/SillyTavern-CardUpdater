@@ -4237,7 +4237,7 @@ export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], 
     const parts = [];
     parts.push(`THE CARD FOR ${name} AS IT STANDS (what the story already gave it):\n<card>\n${card}\n</card>`);
     parts.push(`THE SECTIONS THIS REQUEST WRITES: ${kinds.map(k => sectionHeading(k)).join(', ')}.${others.length ? ` Other requests write ${others.map(k => sectionHeading(k)).join(', ')} at the same time; leave those to them.` : ''}`);
-    parts.push(`WHAT THE STORY SHOWS ABOUT ${name} (oldest first; cite the L numbers):\n<log>\n${numberLog(log).join('\n') || '(nothing logged)'}\n</log>`);
+    parts.push(`WHAT THE STORY SHOWS ABOUT ${name} (oldest first; cite the L numbers):\n<log>\n${numberLog(log) || '(nothing logged)'}\n</log>`);
     if (lines.length) parts.push(`THEIR LINES IN THE STORY (message number, the story's state, their words):\n<lines>\n${lines.join('\n')}\n</lines>`);
     if (world) parts.push(`THE WORLD (the lorebook's entries that aren't character cards):\n<world>\n${world}\n</world>`);
     if (otherCards.length) parts.push(`OTHER CARDS ON ${name} (lines of other characters' cards that name them):\n<cards>\n${otherCards.join('\n')}\n</cards>`);

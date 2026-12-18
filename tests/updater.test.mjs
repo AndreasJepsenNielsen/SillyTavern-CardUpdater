@@ -2262,3 +2262,9 @@ test('0.16.1: check findings on made-up lines go to the review unticked, not to 
     assert.ok(U.portraitSystemPrompt('Leon').includes('Now holds what lasts past this scene'));
 });
 
+test('0.16.2: the fill prompt builds (it crashed on the numbered log, so the fill step never sent a request)', () => {
+    const up = U.fillUserPrompt({ name: 'Maren', card: 'C', kinds: ['identity'], others: ['body'], log: ['- Day 104: met him. (#270: "x")'], lines: ['#270 (Amused) "x"'], world: '# Coldfen\nA hold.', otherCards: ['Thorne: - Maren is his pick.'], days: 'STORY DAYS: d', storyDate: 'Day 104', size: 300 });
+    assert.ok(up.includes('<log>\nL1| - Day 104: met him. (#270: "x")\n</log>') && up.includes('THE SECTIONS THIS REQUEST WRITES: IDENTITY.') && up.includes('<world>\n# Coldfen') && up.includes('SIZE: these sections together about 300 tokens.'));
+    assert.ok(U.fillUserPrompt({ name: 'Maren', card: 'C', kinds: ['identity'] }).includes('<log>\n(nothing logged)\n</log>'));
+});
+

@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.16.1'; // keep in step with manifest.json
+const VERSION = '0.16.2'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -2168,6 +2168,7 @@ function downloadReport(job, result, parsed, items, logInfo) {
         `Gate: ${JSON.stringify(result.gate || {})}`,
         `Fix: ${JSON.stringify(result.fix || {})} · rounds: ${JSON.stringify(result.rounds || [])}`,
         `Cuts: ${JSON.stringify(result.cuts || {})}`,
+        `Fill: ${JSON.stringify(result.fill || { ran: false })}`,
         `Run: ${Math.round((Date.now() - (job.started || Date.now())) / 1000)} s until this report, ${(job.calls || []).length} requests`,
         '',
         '===== REQUESTS (time and tokens each) =====',
