@@ -176,6 +176,18 @@ Speech lines; "always", "every time" and the like in SMALL HABITS; "cutting", "w
 dashes in speech and LIMITS lines. Like every whole-card check, they fix only lines the Updater wrote. A line from
 your stored original is listed in the review and never changed.
 
+## Cost (0.17.0)
+
+Requests send less of the same thing again:
+- The rewrite of how they are with your character goes out as one request for the entry's Now, Wants, Hides and
+  Speech, and one per four other lines that name him, instead of one per line; the scenes go out once per group. A
+  group cut off at the length limit goes out again one line per request. Its fix round is grouped the same way.
+- With more than one part, each part of the check, the check of the fixes and the fix sees the card cut to the
+  sections (or relationship entries) its own changes touch and the lines they are read against, its own changes in
+  full, and every other change in one short line. The check part that also reads the notebook, and the fix parts for
+  stale lines, notebook lines and stances, keep the whole card.
+- The fill step gets about 3,000 tokens of the lorebook's world entries instead of 6,000.
+
 ## The GM's Notebook
 
 If the latest reply has a notebook in its state block, every **[R]** row that names the character goes to the update

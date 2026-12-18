@@ -12,7 +12,7 @@ import {
     parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet, checkLogLines, retellings, unreferencedHistory,
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
     canonOp, uncardedPeople, spokenLines, identityAge, skeletonCard, addSections, missingKinds, finishCard, fillPlan,
-    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor,
+    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.16.2'; // keep in step with manifest.json
+const VERSION = '0.17.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -733,7 +733,7 @@ async function otherCardLines(worlds, card, max = 80) {
 async function runFill(job, base, { card, kinds, s, signal, calls, progress, personaNames }) {
     const c = ctx();
     const worlds = card.worlds || [card.world];
-    const [world, otherCards] = await Promise.all([worldText(worlds), otherCardLines(worlds, card)]);
+    const [world, otherCards] = await Promise.all([worldText(worlds, 12000), otherCardLines(worlds, card)]); // (0.17.0) about 3k tokens of world
     const lines = spokenLines(c.chat, card.names, 60, { numbers: true });
     let placed = base.filter(o => !o.invalid);
     const ops = [];
@@ -1033,14 +1033,30 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest: part,
     }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', stepLabel: sweepParts.length > 1 ? `sweep (part ${k + 1} of ${sweepParts.length})` : 'sweep', calls, onProgress: progress('looking for lines that are no longer true') })), signal)) : null;
     const scenes = portraitOn ? sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS }) : null;
-    // (0.15.13) One request per line, side by side: each writes one field to its own job.
-    const portraitOne = portraitOn ? [...targets.fields.map(f => ({ fields: [f], general: [] })), ...targets.general.map(g => ({ fields: [], general: [g] }))] : [];
-    const allLines = portraitOne.map(t => [...t.fields, ...t.general][0].index + 1);
-    const portraitAsk = portraitOn ? settle(allParts(portraitOne.map((t, k) => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
-        card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, ...t }, scenes: scenes.text, cut: scenes.cut, log: job.log,
-        ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
-        others: portraitOne.length > 1 ? allLines.filter(n => n !== allLines[k]) : [],
-    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: portraitOne.length > 1 ? `portrait (line ${allLines[k]})` : 'portrait', calls, onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`) })), signal)) : null;
+    // (0.17.0) The entry's field lines in one request, the other lines naming him in groups of four, side by side:
+    // the scenes go out once per group, not once per line. A group cut off at the length limit goes out again as
+    // one request per line (the 0.15.13 way).
+    const lineOf = t => [...t.fields, ...t.general].map(x => x.index + 1);
+    const portraitGroups = [];
+    if (portraitOn) {
+        if (targets.fields.length) portraitGroups.push({ fields: targets.fields, general: [] });
+        for (let k = 0; k < targets.general.length; k += 4) portraitGroups.push({ fields: [], general: targets.general.slice(k, k + 4) });
+    }
+    const allLines = portraitGroups.flatMap(lineOf);
+    const askPortrait = (t, split = true) => {
+        const mine = lineOf(t);
+        return sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+            card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, ...t }, scenes: scenes.text, cut: scenes.cut, log: job.log,
+            ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
+            others: allLines.filter(n => !mine.includes(n)),
+        }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', noLengthRetry: split && mine.length > 1, stepLabel: `portrait (line${mine.length > 1 ? 's' : ''} ${mine.join(', ')})`, calls, onProgress: progress(`rewriting how ${card.title} is with ${c.name1 || 'the player'}`) })
+            .catch(async (err) => {
+                if (!split || mine.length < 2 || !(err instanceof ModelError) || !['length', 'loop'].includes(err.kind) || signal?.aborted) throw err;
+                const one = [...t.fields.map(f => ({ fields: [f], general: [] })), ...t.general.map(g => ({ fields: [], general: [g] }))];
+                return (await allParts(one.map(x => askPortrait(x, false)), signal));
+            });
+    };
+    const portraitAsk = portraitOn ? settle(allParts(portraitGroups.map(t => askPortrait(t)), signal)) : null;
     if (doSweep || portraitOn) status.text(`${card.title} (${counter}): looking for lines no longer true${portraitOn ? ` and rewriting how ${card.title} is with ${c.name1 || 'the player'}` : ''}…`);
 
     // Step 2b: every line of the card against what is true now; a change for each line that no longer is.
@@ -1097,14 +1113,22 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
                 status.text(`${card.title} (${counter}): fixing ${flaggedP.length} rewritten line${flaggedP.length === 1 ? '' : 's'}…`);
                 let again = '';
                 try {
-                    // (0.15.14) One request per flagged line, side by side, like the first pass.
+                    // (0.17.0) The flagged lines in groups like the first pass (the fields together, the rest by four),
+                    // not one request each: the scenes go out once per group.
                     const keptLines = placedP.filter(o => !o.invalid && !flaggedP.some(x => x.o === o)).map(o => o.line);
-                    again = await allParts(flaggedP.map(x => sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
-                    card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, fields: targets.fields.filter(f => f.index === x.o.line - 1), general: targets.general.filter(g => g.index === x.o.line - 1) }, scenes: scenes.text, cut: scenes.cut, log: job.log,
-                    ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
-                    problems: [{ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems }],
-                    kept: [...keptLines, ...flaggedP.filter(y => y !== x).map(y => y.o.line)].sort((a, b) => a - b),
-                }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: flaggedP.length > 1 ? `portrait fix (line ${x.o.line})` : 'portrait fix', calls, onProgress: progress('fixing the rewritten lines') })), signal);
+                    const fieldIdx = new Set(targets.fields.map(f => f.index));
+                    const fixGroups = [flaggedP.filter(x => fieldIdx.has(x.o.line - 1))];
+                    const rest = flaggedP.filter(x => !fieldIdx.has(x.o.line - 1));
+                    for (let k = 0; k < rest.length; k += 4) fixGroups.push(rest.slice(k, k + 4));
+                    again = await allParts(fixGroups.filter(g => g.length).map(g => {
+                        const at = new Set(g.map(x => x.o.line - 1));
+                        return sendWithRetry(s, portraitSystemPrompt(c.name1), portraitUserPrompt({
+                            card: job.numbered, title: card.title, entry: targets.entry, targets: { ...targets, fields: targets.fields.filter(f => at.has(f.index)), general: targets.general.filter(x => at.has(x.index)) }, scenes: scenes.text, cut: scenes.cut, log: job.log,
+                            ops: ops.filter(o => !o.invalid && (o.type === 'add' || !targetIdx.has(o.index))), storyDate: job.storyDate, days: job.days, notebook: job.notebook,
+                            problems: g.map(x => ({ line: x.o.line, text: x.o.result.join(' '), problems: x.w.problems })),
+                            kept: [...keptLines, ...flaggedP.filter(y => !g.includes(y)).map(y => y.o.line)].sort((a, b) => a - b),
+                        }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'portrait', stepLabel: `portrait fix (line${g.length > 1 ? 's' : ''} ${g.map(x => x.o.line).join(', ')})`, calls, onProgress: progress('fixing the rewritten lines') });
+                    }), signal);
                 } catch (err) {
                     if (signal?.aborted) throw err;
                     console.warn(LOG, 'fixing the rewritten lines failed; keeping the first rewrite', err);
@@ -1442,6 +1466,21 @@ function inParts(list, n) {
     return out;
 }
 const CHECK_PART = 8;
+
+/**
+ * (0.17.0) What one part of the check or the fix sees: its own changes in full, the card cut to the sections (or
+ * relationship entries) they touch and the lines they are read against, and every other change in one short line.
+ */
+function partView(job, part, all, extra = []) {
+    const idx = new Set(extra);
+    const ids = new Set(part.map(o => o.id));
+    for (const o of part) {
+        if (Number.isInteger(o.index)) idx.add(o.index);
+        if (Number.isInteger(o.line)) idx.add(o.line - 1);
+        for (const r of relatedLines(job.content, o.index)) idx.add(r.index);
+    }
+    return { card: cardSlice(job.content, idx), ops: all.filter(o => ids.has(o.id)), brief: all.filter(o => !ids.has(o.id)) };
+}
 const FIX_PART = 6;
 
 function finalGate(job, result) {
@@ -1511,9 +1550,12 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             // (0.15.10) In parts of at most eight changes, side by side; the first part also checks the notebook.
             const partSize = job.isNew ? CHECK_PART * 2 : CHECK_PART; // (0.16.0) a new card has many short lines
             const checkParts = live.length > partSize ? inParts(live, partSize) : [null];
-            const reply = await allParts(checkParts.map((part, k) => sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false, notebook: k === 0 && job.notebook.length > 0 }), opsCheckUserPrompt({ card: job.numbered, title, ops: live, log: job.log, trackers: job.trackers, notebook: k === 0 ? job.notebook : [], related, only: part }), {
+            // (0.17.0) With more than one part, each sees only its sections and its own changes in full; the first
+            // part, which also checks the notebook, keeps the whole card.
+            const viewOf = (part, k) => (!part || (k === 0 && job.notebook.length) ? { card: job.numbered, ops: live, brief: [] } : partView(job, part, live));
+            const reply = await allParts(checkParts.map((part, k) => { const v = viewOf(part, k); return sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false, notebook: k === 0 && job.notebook.length > 0 }), opsCheckUserPrompt({ card: v.card, title, ops: v.ops, brief: v.brief, log: job.log, trackers: job.trackers, notebook: k === 0 ? job.notebook : [], related, only: part }), {
                 signal, reasoning: s.checkThinking, step: 'check', stepLabel: checkParts.length > 1 ? `check (part ${k + 1} of ${checkParts.length})` : 'check', calls: job.calls, onProgress: progress('checking the changes'),
-            })), signal);
+            }); }), signal);
             out.raws.push(['Check reply', reply]);
             checked = parseOpsCheck(reply);
             out.check = checked ? { ran: true, problems: checked.problems.length, staleFound: checked.stale.length } : { ran: true, failed: 'The check reply could not be read.' };
@@ -1594,14 +1636,24 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             if (lintLeft.length || bLeft.length) fixParts.push({ lint: lintLeft, before: bLeft });
             if (!fixParts.length) fixParts.push({ problems: allProblems });
             const base = round === 1 ? 'fix' : 'fix, round 2';
-            fixReply = await allParts(fixParts.map((p, k) => sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
-                card: job.numbered, title, sections: job.sections, log: job.log, trackers: job.trackers, storyDate: job.storyDate,
-                ops: liveNow.slice().sort((a, b) => a.id - b.id),
+            const sortedNow = liveNow.slice().sort((a, b) => a.id - b.id);
+            // (0.17.0) A part for flagged changes, or for lines that break a rule, sees only the sections they touch,
+            // its own changes in full and the rest in one line each; stale lines, notebook lines and stances keep the whole card.
+            const fixView = (p) => {
+                if (p.stale || p.missing || p.stances) return { card: job.numbered, ops: sortedNow, brief: [] };
+                const mine = p.problems ? sortedNow.filter(o => p.problems.some(x => x.id === o.id)) : [];
+                const extra = [...(p.lint || []).map(x => x.index), ...(p.before || []).map(x => x.index)];
+                if (fixParts.length === 1 && !mine.length && !extra.length) return { card: job.numbered, ops: sortedNow, brief: [] };
+                return partView(job, mine, sortedNow, extra);
+            };
+            fixReply = await allParts(fixParts.map((p, k) => { const v = fixView(p); return sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
+                card: v.card, title, sections: job.sections, log: job.log, trackers: job.trackers, storyDate: job.storyDate,
+                ops: v.ops, brief: v.brief,
                 problems: p.problems || [],
                 stale: p.stale || [], missing: p.missing || [], notebook: job.notebook, stances: p.stances || [],
                 lint: p.lint || [], before: p.before || [], changeDay: Number.isInteger(job.changeDay) ? `Day ${job.changeDay}` : '',
                 tokens: job.tokens, limit: job.limit, days: job.days, round,
-            }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fix', stepLabel: fixParts.length > 1 ? `${base} (part ${k + 1} of ${fixParts.length})` : base, calls: job.calls, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') })), signal);
+            }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fix', stepLabel: fixParts.length > 1 ? `${base} (part ${k + 1} of ${fixParts.length})` : base, calls: job.calls, onProgress: progress(round === 1 ? 'fixing what the check found' : 'fixing what still fails') }); }), signal);
             out.raws.push([round === 1 ? 'Fix reply' : 'Fix reply, second round', fixReply]);
         } catch (err) {
             if (signal?.aborted) throw err;
@@ -1722,10 +1774,11 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         say(round === 1 ? 'checking the fixes' : 'checking the last fixes');
         try {
             const recheckParts = inParts(recheck, CHECK_PART);
-            const reply = await allParts(recheckParts.map((part, k) => sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false }), opsCheckUserPrompt({
-                card: job.numbered, title, ops: ops.filter(o => !o.invalid), log: job.log, trackers: job.trackers, notebook: job.notebook, only: part,
+            const liveAll = ops.filter(o => !o.invalid);
+            const reply = await allParts(recheckParts.map((part, k) => { const v = partView(job, part, liveAll); return sendWithRetry(s, opsCheckSystemPrompt(c.name1, { stale: false }), opsCheckUserPrompt({
+                card: v.card, title, ops: v.ops, brief: v.brief, log: job.log, trackers: job.trackers, notebook: job.notebook, only: part,
                 related: new Map(part.map(o => [o.id, relatedLines(job.content, o.index)])),
-            }), { signal, reasoning: s.checkThinking, step: 'check', stepLabel: `${round === 1 ? 'check of the fixes' : 'check of round 2'}${recheckParts.length > 1 ? ` (part ${k + 1} of ${recheckParts.length})` : ''}`, calls: job.calls, onProgress: progress('checking the fixes') })), signal);
+            }), { signal, reasoning: s.checkThinking, step: 'check', stepLabel: `${round === 1 ? 'check of the fixes' : 'check of round 2'}${recheckParts.length > 1 ? ` (part ${k + 1} of ${recheckParts.length})` : ''}`, calls: job.calls, onProgress: progress('checking the fixes') }); }), signal);
             out.raws.push([round === 1 ? 'Check reply for the fixes' : 'Check reply for the second fixes', reply]);
             const again = parseOpsCheck(reply);
             if (!again) {

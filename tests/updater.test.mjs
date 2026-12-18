@@ -2268,3 +2268,37 @@ test('0.16.2: the fill prompt builds (it crashed on the numbered log, so the fil
     assert.ok(U.fillUserPrompt({ name: 'Maren', card: 'C', kinds: ['identity'] }).includes('<log>\n(nothing logged)\n</log>'));
 });
 
+// ---------------------------------------------------------------- 0.17.0: smaller requests
+
+test('0.17.0: a request sees only the sections, or the relationship entry, around its lines; numbers stay the card\'s', () => {
+    const lines = WITH_LEON.split('\n');
+    const now = lines.findIndex(l => l.startsWith('- Now:'));
+    const slice = U.cardSlice(WITH_LEON, [now]);
+    assert.ok(slice.includes(`${now + 1}| ${lines[now]}`), 'the line itself, with its own number');
+    assert.ok(!slice.includes('Paid mistress of Ellis'), 'IDENTITY is left out');
+    const idLine = lines.findIndex(l => l.includes('Paid mistress of Ellis'));
+    const both = U.cardSlice(WITH_LEON, [now, idLine]);
+    assert.ok(both.includes('Paid mistress of Ellis') && both.includes(`${idLine}| IDENTITY`));
+    assert.ok(U.cardSlice(WITH_LEON, []).length === 0);
+});
+
+test('0.17.0: the other changes are listed in one short line each; the check and fix prompts carry them', () => {
+    const op = { id: 7, type: 'edit', line: 12, label: 'IDENTITY', result: ['- 23. Painter.'], oldLine: '- 22.' };
+    assert.equal(U.briefOp(op), '#7 CHANGE line 12 (IDENTITY): - 23. Painter.');
+    assert.equal(U.briefOp({ id: 8, type: 'remove', line: 3, oldLine: '- Old.' }), '#8 REMOVE line 3: - Old.');
+    const chk = U.opsCheckUserPrompt({ card: 'C', title: 'J', ops: [], log: [], only: [], brief: [op] });
+    assert.ok(chk.includes("THE CARD'S OTHER CHANGES, IN SHORT") && chk.includes('#7 CHANGE line 12'));
+    const fx = U.fixUserPrompt({ card: 'C', title: 'J', sections: [], log: [], ops: [], problems: [], stale: [], brief: [op] });
+    assert.ok(fx.includes('YOUR OTHER CHANGES, IN SHORT') && fx.includes('#7 CHANGE line 12'));
+});
+
+test('0.17.0: the portrait goes out in groups with a per-line fallback; check and fix parts get a cut card', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes('portraitGroups.push({ fields: targets.fields, general: [] })') && index.includes('targets.general.slice(k, k + 4)'));
+    assert.ok(index.includes("noLengthRetry: split && mine.length > 1") && index.includes('one.map(x => askPortrait(x, false))'));
+    assert.ok(!index.includes('portraitOne.map('), 'no request per line on the first pass');
+    assert.ok(index.includes('const v = partView(job, part, liveAll)') && index.includes('const v = fixView(p)') && index.includes('partView(job, part, live)'));
+    assert.ok(index.includes('worldText(worlds, 12000)'));
+});
+

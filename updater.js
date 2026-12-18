@@ -945,7 +945,7 @@ For each stale line the checker listed: a change without op that makes the line 
 Fix only what the checker found. The changes it didn't flag are kept as they are, so don't repeat them and don't add what they already add.`;
 }
 
-export function fixUserPrompt({ card, title, sections, log, trackers, storyDate, ops, problems, stale, tokens = 0, limit = 0, days = '', missing = [], notebook = [], stances = [], lint = [], before = [], changeDay = '', round = 1 }) {
+export function fixUserPrompt({ card, title, sections, log, trackers, storyDate, ops, problems, stale, tokens = 0, limit = 0, days = '', missing = [], notebook = [], stances = [], lint = [], before = [], changeDay = '', round = 1, brief = [] }) {
     const parts = [];
     if (round >= 2) parts.push('SECOND AND LAST ROUND. What is listed below still fails after your first fix. A change that still fails after this round is dropped, and its line stays as it was. A line already on the card that still breaks a rule, or a stale line with no change and no <holds>, is removed.');
     parts.push(`CHARACTER CARD: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`);
@@ -957,6 +957,7 @@ export function fixUserPrompt({ card, title, sections, log, trackers, storyDate,
     if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
     if (days) parts.push(days);
     parts.push(`YOUR CHANGES:\n${ops.map(describeOp).join('\n\n')}`);
+    if (brief.length) parts.push(`YOUR OTHER CHANGES, IN SHORT (other requests handle them; here only so you see what else the card gets):\n${brief.map(briefOp).join('\n')}`);
     const found = [];
     for (const p of problems) found.push(`#${p.id} ${KIND_WORD[p.kind] || p.kind.toUpperCase()}: ${p.text}`);
     if (found.length) parts.push(`WHAT THE CHECKER FOUND IN YOUR CHANGES:\n${found.join('\n')}`);
@@ -2613,7 +2614,7 @@ kind is one of: lost, unsupported, wrong, twice, passing.
 If there are no problems${stale ? ' and no stale lines' : ''}${notebook ? ' and no missing notebook lines' : ''}, reply with exactly: <ok/>`;
 }
 
-export function opsCheckUserPrompt({ card, title, ops, log, trackers = '', only = null, notebook = [], related = null }) {
+export function opsCheckUserPrompt({ card, title, ops, log, trackers = '', only = null, notebook = [], related = null, brief = [] }) {
     const ids = only ? only.map(o => `#${o.id}`) : [];
     return [
         `CHARACTER CARD AS IT IS NOW: ${title} (each line starts with its number)\n<card>\n${card}\n</card>`,
@@ -2624,6 +2625,7 @@ export function opsCheckUserPrompt({ card, title, ops, log, trackers = '', only 
             const r = related && related.get(o.id);
             return r && r.length && o.type !== 'remove' ? `${describeOp(o)}\nAGAINST (read the new line against each):\n${r.map(x => `line ${x.index + 1}: ${x.text.trim()}`).join('\n')}` : describeOp(o);
         }).join('\n\n')}`,
+        ...(brief.length ? [`THE CARD'S OTHER CHANGES, IN SHORT (for seeing what else the card gets; not to check):\n${brief.map(briefOp).join('\n')}`] : []),
         only ? `Check only ${ids.length === 1 ? `change ${ids[0]}` : `changes ${ids.slice(0, -1).join(', ')} and ${ids[ids.length - 1]}`}; the others are listed so you can see what else the card gets. Report every problem in ${ids.length === 1 ? 'it' : 'them'}, or <ok/>.` : 'Report every problem, or <ok/>.',
     ].join('\n\n');
 }
@@ -4316,4 +4318,45 @@ export function splitByAuthor(entries, lines, original) {
     const carried = [];
     for (const e of entries) (original && original.has(String(lines[e.index] ?? '').trim()) ? listed : carried).push(e);
     return { listed, carried };
+}
+
+// ---------------------------------------------------------------- (0.17.0) smaller requests
+
+/**
+ * The lines a request needs around the given card lines: the whole section each sits in, or for a line under
+ * RELATIONSHIPS its own entry (heading to the next entry). Line numbers stay those of the whole card.
+ */
+export function spanAround(content, indices) {
+    const lines = String(content ?? '').split(/\r?\n/);
+    const keep = new Set();
+    const ranges = sectionRanges(content).filter(r => r.kind !== 'preamble');
+    for (const i0 of indices) {
+        if (!Number.isInteger(i0) || i0 < 0 || i0 >= lines.length) continue;
+        const r = ranges.find(x => i0 >= x.start && i0 < x.end);
+        if (!r) {
+            keep.add(i0);
+            continue;
+        }
+        let from = r.start + 1;
+        let to = r.end;
+        if (r.kind === 'relationships') {
+            for (let k = i0; k > r.start; k--) if (headingInfo(lines[k])) { from = k; break; }
+            for (let k = Math.max(i0, from) + 1; k < r.end; k++) if (headingInfo(lines[k])) { to = k; break; }
+        }
+        for (let k = from; k < to; k++) if (lines[k].trim()) keep.add(k);
+        if (i0 === r.start) keep.add(i0);
+    }
+    return keep;
+}
+
+/** The numbered card cut to the sections (and relationship entries) around the given lines. */
+export function cardSlice(content, indices) {
+    return numberSome(content, spanAround(content, indices));
+}
+
+/** A change in one line, for requests that only need to see what else the card gets. */
+export function briefOp(op) {
+    const what = op.type === 'remove' ? `REMOVE line ${op.line}` : op.type === 'add' ? `ADD after line ${op.line}` : `CHANGE line ${op.line}`;
+    const text = op.type === 'remove' ? String(op.oldLine ?? '').trim() : (op.result || [String(op.text ?? '')]).join(' / ').trim();
+    return `#${op.id} ${what}${op.label ? ` (${op.label})` : ''}: ${text.slice(0, 220)}${text.length > 220 ? '…' : ''}`;
 }
