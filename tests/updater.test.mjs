@@ -2231,3 +2231,34 @@ test('0.16.0: condition B: whole-card findings on the author\'s own lines are on
     assert.ok(index.includes('splitByAuthor('), 'codeCheck routes through it');
 });
 
+// ---------------------------------------------------------------- 0.16.1: issue 49, the fill step's lines kept
+
+test('0.16.1: a sample line the fill step copied from the chat is checked against its message, not the log', () => {
+    const chat = [...SRC_CHAT, { is_user: false, name: 'Narrator', mes: '[ 🕰️ 09:00 PM | 🗓️ Day 39 - Saturday 21 June | 📍 Hall ]\nJules says, "You\'re the one they sent?"' }];
+    const sk = U.skeletonCard('Jules', 'Leon');
+    const { ops } = U.parseFill('<section name="SPEECH AND VOICE"><line source="#3">1. (Wary) "You\'re the one they sent?"</line><line source="#3">2. (Plain) "Never said that at all, not once."</line></section>', sk, { kinds: ['speech'], personaNames: ['Leon'] });
+    const placed = U.resolveOps(sk, ops.map((o, i) => ({ ...o, id: i + 1 })), U.updatableRanges(sk, new Set(['speech'])));
+    const src = { log: SRC_LOG, extra: [], chat };
+    const real = U.opWarnings(placed[0], { src, personaNames: ['Leon'] });
+    assert.ok(!real.problems.some(p => /source|quote|one day/i.test(p)), real.problems.join(' | '));
+    const fake = U.opWarnings(placed[1], { src, personaNames: ['Leon'] });
+    assert.ok(fake.problems.some(p => p.startsWith('Source not in')), 'a line that is not in that message still fails');
+});
+
+test('0.16.1: a fill reply cut off at the length limit keeps every complete line it wrote', () => {
+    const sk = U.skeletonCard('Maren', 'Leon');
+    const reply = '<section name="IDENTITY"><line source="made up">- 21, a lord\'s daughter.</line></section>\n<section name="HISTORY"><line source="made up">- Spring of her twelfth year: her mother died.</line><line source="made up">- At sixteen she took over the ledg';
+    const { ops } = U.parseFill(reply, sk, { kinds: ['identity', 'history'], personaNames: ['Leon'] });
+    assert.deepEqual(ops.map(o => [o.fillKind, o.text]), [['identity', '- 21, a lord\'s daughter.'], ['history', '- Spring of her twelfth year: her mother died.']]);
+});
+
+test('0.16.1: check findings on made-up lines go to the review unticked, not to the fix step or the gate; a cut-off fill part is split', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.equal((index.match(/\(op\.madeUpFound \|\|= \[\]\)\.push/g) || []).length, 2, 'the check and the recheck');
+    assert.ok(index.includes("!madeUpFound.length) };") && index.includes("'madeUpFound']"));
+    assert.ok(index.includes('noLengthRetry: split && part.length > 1') && index.includes('part.map(k => ask([k], false))'));
+    assert.equal(U.STEP_TOKENS.fill, 24000);
+    assert.ok(U.portraitSystemPrompt('Leon').includes('Now holds what lasts past this scene'));
+});
+

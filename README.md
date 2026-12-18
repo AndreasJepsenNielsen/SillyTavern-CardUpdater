@@ -155,6 +155,12 @@ Day N - …"). **Save** creates the entry in the first lorebook that holds cards
 a card already there, so it triggers like the others, and Card Slicer slices it like any card. Its log is kept, so
 later updates continue from there.
 
+(0.16.1) A made-up line the check finds a problem with comes unticked in the review, with the finding: it never
+goes to the fix step or the gate, which could only give it a source or drop it. A sample line copied from the chat
+is checked against the message it names. A fill request cut off at the length limit goes out again as one request
+per section, and a cut-off reply keeps every complete line it wrote. When the fill step writes nothing, or some of
+its requests fail, the review says so in a warning.
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the

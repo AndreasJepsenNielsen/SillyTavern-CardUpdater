@@ -477,7 +477,7 @@ This step decides only ${d[0]}. One pass: take each item once, decide it in a sh
 }
 
 /** The most tokens a step may use, thinking included (0.14.0). */
-export const STEP_TOKENS = { log: 12000, update: 24000, sweep: 16000, portrait: 16000, check: 12000, fix: 20000, coherence: 10000, cut: 8000, fill: 16000 };
+export const STEP_TOKENS = { log: 12000, update: 24000, sweep: 16000, portrait: 16000, check: 12000, fix: 20000, coherence: 10000, cut: 8000, fill: 24000 };
 
 // ---------------------------------------------------------------- step 1: the character's log
 
@@ -1571,7 +1571,7 @@ SAY WHO THEY ARE, NOT WHICH WORDS WERE USED
 - Describe what will show in an ordinary scene with ${u}: what they do when he comes in, what they talk about, how they touch him, what they do when he is funny, cruel or quiet.
 
 THE ENTRY'S FIELD LINES
-- Each is a description of how things stand now, in two to five plain sentences. Now: where they stand with ${u} and what the character does with him now; what they are waiting for from him is Wants', not Now's. Wants: what they want from him now. Hides: what they hide from him now (drop anything he has since been told). Speech: how they talk to him now (the voice, how much, who leads, in front of other people). Any other field keeps its own job.
+- Each is a description of how things stand now, in two to five plain sentences. Now: where they stand with ${u} and what the character does with him now; what they are waiting for from him is Wants', not Now's. Now holds what lasts past this scene: never what is happening or pending at this moment of it (a touch under way, a question just asked, an answer due before the scene ends). Wants: what they want from him now. Hides: what they hide from him now (drop anything he has since been told). Speech: how they talk to him now (the voice, how much, who leads, in front of other people). Any other field keeps its own job.
 - Rewrite the whole line. Keep what still holds from the old line, in its own words, drop what has ended, and leave out what happened when (that is Shared history's job). Never tell a scene's events in a field line (who came where, what was confessed, who was texted): say where things stand or how they talk. The other lines are written at the same time and must not tell it either. Now carries no date, even when the old Now line has them: drop them. In the other fields, a date only where a change began ("since Day 9 - Sunday 25 May"), never a chain of dates.
 - Keep the line's bullet and label exactly as they are.
 - Each thing is said once. Now, Wants, Hides and Speech don't repeat each other, Shared history, INTIMACY or SOCIAL WORLD.
@@ -3375,6 +3375,18 @@ export function sourceCheck(op, src = {}) {
         const line = raw.trim().replace(/^[-*•]\s*/, '');
         if (!line) continue;
         if (LOG_MARK_RE.test(line)) out.marked.push(line);
+        // (0.16.1) A sample line the fill step copied from the story names its message (#2210): its quoted words are
+        // looked for in that message (or the one beside it), not in the log. They are the character's own words.
+        const own = op.source === 'fill' && line.match(/^#(\d+)\s+([\s\S]*)$/);
+        if (own) {
+            const n = Number(own[1]);
+            const near = [n, n - 1, n + 1].filter(k => k >= 0 && k < chat.length).map(k => keptText(chat[k])).join('\n');
+            const qs = quotesIn(own[2]);
+            const ok = qs.length > 0 && qs.every(q => quoteInText(q, near) || findLoose(near, q));
+            if (ok) out.ownQuote = true;
+            else out.missing.push(line);
+            continue;
+        }
         if (fromScenes) {
             const body = line.replace(/^\[#\d+\]\s*[^:\n]{0,80}:\s*/, '');
             const qs = quotesIn(body);
@@ -4248,7 +4260,8 @@ export function parseFill(reply, content, { kinds = [], personaNames = [] } = {}
     const ranges = sectionRanges(content);
     const ops = [];
     const dropped = [];
-    for (const m of text.matchAll(/<section\b([^>]*)>([\s\S]*?)<\/section>/gi)) {
+    // (0.16.1) A reply cut off at the length limit keeps its last, unclosed section's complete lines.
+    for (const m of text.matchAll(/<section\b([^>]*)>([\s\S]*?)(?:<\/section>|(?=<section\b)|$)/gi)) {
         const kind = classifyHeading(String(attrs(m[1]).name || '').toUpperCase());
         if (!kind || !kinds.includes(kind)) continue;
         const r = ranges.find(x => x.kind === kind && !x.inline);

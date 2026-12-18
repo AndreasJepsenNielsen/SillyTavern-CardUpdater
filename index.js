@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.16.0'; // keep in step with manifest.json
+const VERSION = '0.16.1'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -746,27 +746,38 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
         const age = identityAge(after.text);
         const adult = !(age !== null && age < 18);
         const parts = wave.map(p => (adult ? p : p.filter(k => k !== 'body' && k !== 'intimacy'))).filter(p => p.length);
-        const got = await Promise.allSettled(parts.map(part => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult }), fillUserPrompt({
+        const ask = (part, split = true) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult }), fillUserPrompt({
             name: card.title, card: after.text, kinds: part, others: kinds.filter(k => !part.includes(k)), log: job.log,
             lines: part.includes('speech') || part.includes('personality') ? lines : [], world, otherCards,
             days: job.days, storyDate: job.storyDate,
             size: fillBudget(part, kinds, { cardTokens: approxTokens(after.text.length), target: card.virtual ? 4500 : 0, tier: job.tier.tier }),
         }), {
-            signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fill',
+            signal, reasoning: s.updateThinking, model: s.updateModel, step: 'fill', noLengthRetry: split && part.length > 1,
             stepLabel: `fill (${part.map(k => sectionHeading(k).toLowerCase()).join(', ')})`, calls, onProgress: progress('writing the sections the story is silent on'),
-        })));
+        }).then(text => [[part, text]], async (err) => {
+            // (0.16.1) A part cut off at the length limit goes out again as one request per section, never whole.
+            if (!split || part.length < 2 || !(err instanceof ModelError) || !['length', 'loop'].includes(err.kind) || signal?.aborted) throw err;
+            const each = await Promise.allSettled(part.map(k => ask([k], false)));
+            const ok = each.filter(g => g.status === 'fulfilled').flatMap(g => g.value);
+            if (!ok.length) throw err; // counted once, as the part
+            failedParts += each.length - ok.length;
+            return ok;
+        });
+        const got = await Promise.allSettled(parts.map(part => ask(part)));
         if (signal?.aborted) throw got.find(g => g.status === 'rejected')?.reason || new Error('Cancelled.');
         const found = [];
-        got.forEach((g, k) => {
+        got.forEach((g) => {
             if (g.status !== 'fulfilled') {
                 failedParts++;
                 console.warn(LOG, 'a fill request failed; the other parts are kept', g.reason);
                 return;
             }
-            raws.push([`Fill reply (${parts[k].map(x => sectionHeading(x).toLowerCase()).join(', ')})`, g.value]);
-            const parsedFill = parseFill(g.value, job.content, { kinds: parts[k], personaNames });
-            dropped.push(...parsedFill.dropped);
-            found.push(...parsedFill.ops);
+            for (const [part, text] of g.value) {
+                raws.push([`Fill reply (${part.map(x => sectionHeading(x).toLowerCase()).join(', ')})`, text]);
+                const parsedFill = parseFill(text, job.content, { kinds: part, personaNames });
+                dropped.push(...parsedFill.dropped);
+                found.push(...parsedFill.ops);
+            }
         });
         for (const o of found) {
             o.id = nextId++;
@@ -1520,6 +1531,12 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             const op = live.find(o => o.id === p.id);
             // (0.16.0) A made-up line has no source by design: "unsupported" isn't a problem for it.
             if (op && op.madeUp && p.kind === 'unsupported') continue;
+            // (0.16.1) Any other finding on a made-up line goes to the review, where the line comes unticked: never
+            // to the fix step or the gate, which can only give it a source or drop it.
+            if (op && op.madeUp) {
+                (op.madeUpFound ||= []).push({ kind: p.kind, text: p.text });
+                continue;
+            }
             if (op) (op.found ||= []).push({ kind: p.kind, text: p.text });
             else out.general.push(p);
         }
@@ -1649,7 +1666,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                 if (target.dropped || revisedIds.has(target.id)) continue;
                 const firstFound = [...(target.firstFound || []), ...(target.found || []), ...(target.codeProblems || []).map(t => ({ kind: 'rule', text: t }))];
                 const rev = { ...raw, id: target.id, source: target.source, fixed: round, firstFound, firstText: target.firstText ?? (target.type === 'remove' ? '' : (target.result || []).join('\n')), firstType: target.firstType ?? target.type };
-                for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine', 'lintKinds', 'lintKey', 'restsOnEnded', 'madeUp', 'fillKind']) if (target[k] !== undefined) rev[k] = target[k];
+                for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine', 'lintKinds', 'lintKey', 'restsOnEnded', 'madeUp', 'fillKind', 'madeUpFound']) if (target[k] !== undefined) rev[k] = target[k];
                 delete rev.ref;
                 next[next.indexOf(target)] = rev;
                 revisedIds.add(target.id);
@@ -1719,6 +1736,10 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             for (const p of again.problems) {
                 const op = recheck.find(o => o.id === p.id);
                 if (!op || (op.madeUp && p.kind === 'unsupported')) continue;
+                if (op.madeUp) {
+                    (op.madeUpFound ||= []).push({ kind: p.kind, text: p.text });
+                    continue;
+                }
                 (op.found ||= []).push({ kind: p.kind, text: p.text });
                 n++;
             }
@@ -1797,7 +1818,9 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         const w = opWarnings(op, { personaNames, dates: job.dates, original: job.original, src: job.src, retold });
         const blocked = !op.invalid && op.source !== 'gate' && failing(op);
         const locked = false; // (0.14.0) the gate's cuts and moves come ticked; unticking one keeps the line as it was
-        return { op, baseWarnings: w.warnings, blocked, locked, accept: locked || (!op.invalid && !w.untick && !blocked) };
+        // (0.16.1) A made-up line the check found a problem with comes unticked, with the finding.
+        const madeUpFound = op.madeUp && (op.madeUpFound || []).length ? op.madeUpFound.map(f => `Check: ${FOUND_TEXT[f.kind] || f.kind}: ${f.text}`) : [];
+        return { op, baseWarnings: [...madeUpFound, ...w.warnings], blocked, locked, accept: locked || (!op.invalid && !w.untick && !blocked && !madeUpFound.length) };
     });
     items.sort((a, b) => (a.op.index ?? 1e9) - (b.op.index ?? 1e9) || (a.op.type === 'add') - (b.op.type === 'add') || a.op.id - b.op.id);
 
@@ -1903,7 +1926,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
     const fl = result.fill || { ran: false };
     const fillLine = !fl.ran ? ''
         : fl.failed ? `<div class="cu-warn">Writing the sections the story is silent on failed (${esc(fl.failed)}), so they hold only what the story gave them.</div>`
-            : `<div class="cu-muted">${job.isNew ? `New card for ${esc(card.title)}, written as a lead` : `Sections ${esc(card.title)}'s card lacked, created: ${esc((job.created || []).map(k => sectionHeading(k)).join(', '))}`}: ${fl.lines} line${fl.lines === 1 ? '' : 's'} from the fill step, ${fl.madeUp} of them made up where the story is silent (marked "made up"; lines marked "from the chat" quote the story).${fl.failedParts ? ` ${fl.failedParts} of its requests failed, so some sections may be short.` : ''} A section that gets nothing is left out when you save.</div>`;
+            : `<div class="${!fl.lines || fl.failedParts ? 'cu-warn' : 'cu-muted'}">${job.isNew ? `New card for ${esc(card.title)}, written as a lead` : `Sections ${esc(card.title)}'s card lacked, created: ${esc((job.created || []).map(k => sectionHeading(k)).join(', '))}`}: ${fl.lines} line${fl.lines === 1 ? '' : 's'} from the fill step, ${fl.madeUp} of them made up where the story is silent (marked "made up"; lines marked "from the chat" quote the story).${fl.failedParts ? ` ${fl.failedParts} of its requests failed, so some sections may be short.` : ''} A section that gets nothing is left out when you save.</div>`;
     const co = result.coherence || { ran: false };
     const coherenceLine = !co.ran ? ''
         : co.failed ? `<div class="cu-warn">The final read of the card failed (${esc(co.failed)}), so read the card over for lines that clash.</div>`
@@ -2007,7 +2030,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'gate') notes.push(op.gateKind === 'move' || op.gateKind === 'moved' ? 'Moved by the gate: the same line, word for word, in date order.' : `${op.reason || 'Cut by the gate.'} Only the flagged words are cut; untick it to keep the line as it was.`);
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
-            if (op.source === 'fill') notes.push(op.madeUp ? 'Made up: the story is silent here, so this was written to fill the card. Only the quote check is skipped for it.' : 'From the story: written by the fill step from the lines in its source.');
+            if (op.source === 'fill') notes.push(op.madeUp ? `Made up: the story is silent here, so this was written to fill the card. Only the quote check is skipped for it.${(op.madeUpFound || []).length ? ' The check found a problem with it (above), so it comes unticked: tick it to keep it.' : ''}` : 'From the story: written by the fill step from the lines in its source.');
             if (op.indentFit) notes.push('Indented like the first item of its list.');
             if (op.numberFit) notes.push('Kept the line\'s number.');
             if (op.coherence) notes.push(`Tidied in the final read of the card${op.coherence.reason ? `: ${op.coherence.reason}` : '.'}`);
