@@ -3433,6 +3433,7 @@ const NUM_RE = new RegExp(`\\b(?:\\d[\\d,.]*\\d|\\d|${NUM_WORDS})\\b`, 'gi');
 /** Numbers, counts and times in a line, without the ones inside its date labels. */
 export function numbersIn(text) {
     const t = String(text ?? '')
+        .replace(/^\s*(?:[-*•]\s*)?\d{1,2}[.)]\s/gm, ' ') // (0.17.1) a numbered list item's own number
         .replace(new RegExp(`\\bDay\\s+\\d+(?:\\s*[-–—]\\s*(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS}))?`, 'g'), ' ')
         .replace(new RegExp(`\\b(?:${WEEKDAYS})\\s+\\d{1,2}\\s+(?:${MONTHS})(?:\\s+\\d{4})?`, 'g'), ' ')
         .replace(new RegExp(`\\b\\d{1,2}\\s+(?:${MONTHS})(?:\\s+\\d{4})?`, 'g'), ' ')
@@ -3611,7 +3612,9 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
                 return t && t.who && (/^(?:him|he|his)\b/i.test(t.text) || mentionsAny(t.text.split(/\s*,\s*/)[0], personaNames));
             });
             if (fromHim && !sc.userQuote) problem('A Knows line from his words needs his words quoted in the source, as he said them, and must say what they say.');
-            if (isBehaviourLine(op)) {
+            // (0.17.1) Not on a new card, whose story often has one day with them, nor for the fill step, which
+            // writes where the story is silent.
+            if (isBehaviourLine(op) && !src.newCard && op.source !== 'fill') {
                 const added = freshWords(oldText, newText).length; // a tense change adds no behaviour (0.13.0)
                 if (added >= 3 && sc.days.size < 2 && !sc.ownQuote) {
                     const day = sc.days.size ? `Day ${[...sc.days][0]}` : 'one day';
@@ -4214,7 +4217,7 @@ export function fillSystemPrompt(name, userName, { newCard = true, tier = 'lead'
 WHAT GOES IN
 1. The story first. Everything the log and their own lines show about ${name} that belongs in these sections goes in, as it happened, with the numbers of the log lines it rests on. Nothing you make up may contradict the log, the card or the lines already on it.
 2. Where the story is silent, make it up: history, family, personality, habits, goals, fears, looks and the rest, so each section is complete. What you make up fits the world: places, groups, people and dates agree with THE WORLD and OTHER CARDS, and anything before the story happened before its first day (STORY DAYS).
-3. Nothing about ${u}. Never write a line that names ${u} or is about him: no past with him, no interest in him. Their wants and goals are their own life. What there is between them is written by another step, from the story only.
+3. Nothing about ${u}. Never write a line that names ${u} or is about him: no past with him, no interest in him. Their wants and goals are their own life. What there is between them is written by another step, from the story only: the scenes with him, what he said and what they learned about him go in his entry, never in HISTORY, KNOWLEDGE or any other section, whatever name or description stands in for him there ("the stranger", "the guest", the role he came in). Never write an entry for him.
 4. KNOWLEDGE holds only what they had a way to know.
 5. Sample lines: their real lines first, copied exactly from THEIR LINES IN THE STORY, each with its message number as its source. The rest are new lines in the same voice, by the template's rules for sample lines.${adult ? `
 6. BODY and INTIMACY are written for this adult, from the story where it has shown something and made up to fit them where it hasn't, by the template's rules for those sections: every part named by its plain word, no stand-in words, INTIMACY described, never quoted.` : ''}
@@ -4278,11 +4281,18 @@ export function parseFill(reply, content, { kinds = [], personaNames = [] } = {}
         let entry = null; // a new RELATIONSHIPS entry: its heading and field lines go in as one change
         for (const l of m[2].matchAll(/<line\b([^>]*)>([\s\S]*?)<\/line>/gi)) {
             const src = String(attrs(l[1]).source || '').trim();
-            const body = l[2].replace(/^\n+|\s+$/g, '');
+            let body = l[2].replace(/^\n+|\s+$/g, '');
             if (!body.trim()) continue;
             const madeUp = !src || /\bmade\s*up\b|\binvented\b|^none$/i.test(src);
             const sourceText = madeUp ? '' : /^#\d+/.test(src) ? `${src.match(/^#\d+/)[0]} ${body.trim()}` : src;
-            if (personaNames.length && mentionsAny(body, personaNames)) {
+            // (0.17.1) A sample line copied from the story keeps its words; "To Leon" leaves its tag. The check
+            // for his name ignores case, so an entry heading in capitals is caught too.
+            if (/^#\d+/.test(src) && personaNames.length) {
+                for (const n of personaNames) body = body.replace(new RegExp(`\\(\\s*(?:to|with|at)\\s+${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*,\\s*`, 'i'), '(').replace(new RegExp(`\\(\\s*(?:to|with|at)\\s+${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\)\\s*`, 'i'), '');
+            }
+            if (/^#\d+/.test(src)) body = body.replace(/^(\s*\()(\p{Ll})/u, (m, a, b) => a + b.toUpperCase());
+            const named = personaNames.length && (mentionsAny(body, personaNames) || mentionsAny(body.toLowerCase(), personaNames.map(n => n.toLowerCase())));
+            if (named) {
                 const op = { type: 'add', line: anchor + 1, text: body, find: null, sourceText, reason: '', source: 'fill', madeUp, fillKind: kind };
                 dropped.push({ ...op, dropped: `Names ${personaNames[0]}: only the story writes about him.` });
                 if (kind === 'relationships' && headingInfo(body.split('\n')[0])) entry = { skip: true };

@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.17.0'; // keep in step with manifest.json
+const VERSION = '0.17.1'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -1009,7 +1009,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     // What a change's <source> may quote: the log, the notebook, the tracker rows and the update's own "true now" lines.
     // (0.13.0) The card's lines, for a removal that names the line that already says it; where the run started
     // reading, for finding quotes in the newest messages first.
-    job.src = { log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
+    job.src = { newCard: !!card.virtual, log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
     const raws = asks.map((a, k) => [`Update reply (${a.name === 'persona' ? `entry for ${u}` : a.name === 'history' ? `${u}'s Shared history` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, replies[k]]);
 
@@ -1574,8 +1574,9 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             // (0.16.0) A made-up line has no source by design: "unsupported" isn't a problem for it.
             if (op && op.madeUp && p.kind === 'unsupported') continue;
             // (0.16.1) Any other finding on a made-up line goes to the review, where the line comes unticked: never
-            // to the fix step or the gate, which can only give it a source or drop it.
-            if (op && op.madeUp) {
+            // to the fix step or the gate, which can only give it a source or drop it. (0.17.1) The same for every
+            // line of the fill step: it writes where the story is silent, so the check's findings are the player's call.
+            if (op && op.source === 'fill') {
                 (op.madeUpFound ||= []).push({ kind: p.kind, text: p.text });
                 continue;
             }
@@ -1719,6 +1720,17 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                 const firstFound = [...(target.firstFound || []), ...(target.found || []), ...(target.codeProblems || []).map(t => ({ kind: 'rule', text: t }))];
                 const rev = { ...raw, id: target.id, source: target.source, fixed: round, firstFound, firstText: target.firstText ?? (target.type === 'remove' ? '' : (target.result || []).join('\n')), firstType: target.firstType ?? target.type };
                 for (const k of ['staleFor', 'missingFor', 'lintFor', 'beforeFor', 'keptLine', 'lintKinds', 'lintKey', 'restsOnEnded', 'madeUp', 'fillKind', 'madeUpFound']) if (target[k] !== undefined) rev[k] = target[k];
+                // (0.17.1) A fix that finds words of the change's own new text (not of the card line) rewrites that
+                // text: the change keeps its own place and kind. Without this it couldn't be placed, and the line
+                // stayed empty (the Now, Knows and Shared history lines of a new card).
+                const own = String(target.text ?? (target.result || []).join('\n'));
+                const cardLine = job.content.split(/\r?\n/)[(rev.line || 0) - 1] ?? '';
+                if (rev.find && !cardLine.includes(rev.find) && own.includes(rev.find)) {
+                    rev.text = own.replace(rev.find, rev.text ?? '');
+                    rev.find = null;
+                    rev.type = target.type;
+                    rev.line = target.line;
+                }
                 delete rev.ref;
                 next[next.indexOf(target)] = rev;
                 revisedIds.add(target.id);
@@ -1789,7 +1801,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
             for (const p of again.problems) {
                 const op = recheck.find(o => o.id === p.id);
                 if (!op || (op.madeUp && p.kind === 'unsupported')) continue;
-                if (op.madeUp) {
+                if (op.source === 'fill') {
                     (op.madeUpFound ||= []).push({ kind: p.kind, text: p.text });
                     continue;
                 }
@@ -1872,7 +1884,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         const blocked = !op.invalid && op.source !== 'gate' && failing(op);
         const locked = false; // (0.14.0) the gate's cuts and moves come ticked; unticking one keeps the line as it was
         // (0.16.1) A made-up line the check found a problem with comes unticked, with the finding.
-        const madeUpFound = op.madeUp && (op.madeUpFound || []).length ? op.madeUpFound.map(f => `Check: ${FOUND_TEXT[f.kind] || f.kind}: ${f.text}`) : [];
+        const madeUpFound = op.source === 'fill' && (op.madeUpFound || []).length ? op.madeUpFound.map(f => `Check: ${FOUND_TEXT[f.kind] || f.kind}: ${f.text}`) : [];
         return { op, baseWarnings: [...madeUpFound, ...w.warnings], blocked, locked, accept: locked || (!op.invalid && !w.untick && !blocked && !madeUpFound.length) };
     });
     items.sort((a, b) => (a.op.index ?? 1e9) - (b.op.index ?? 1e9) || (a.op.type === 'add') - (b.op.type === 'add') || a.op.id - b.op.id);
@@ -2083,7 +2095,7 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
             if (op.source === 'gate') notes.push(op.gateKind === 'move' || op.gateKind === 'moved' ? 'Moved by the gate: the same line, word for word, in date order.' : `${op.reason || 'Cut by the gate.'} Only the flagged words are cut; untick it to keep the line as it was.`);
             if (op.source === 'portrait') notes.push(`Rewritten whole from the scenes: how ${card.title} is with ${ctx().name1 || 'the player character'} now.`);
             if (op.source === 'coherence') notes.push('From the final read of the whole card.');
-            if (op.source === 'fill') notes.push(op.madeUp ? `Made up: the story is silent here, so this was written to fill the card. Only the quote check is skipped for it.${(op.madeUpFound || []).length ? ' The check found a problem with it (above), so it comes unticked: tick it to keep it.' : ''}` : 'From the story: written by the fill step from the lines in its source.');
+            if (op.source === 'fill') notes.push(op.madeUp ? `Made up: the story is silent here, so this was written to fill the card. Only the quote check is skipped for it.${(op.madeUpFound || []).length ? ' The check found a problem with it (above), so it comes unticked: tick it to keep it.' : ''}` : `From the story: written by the fill step from the lines in its source.${(op.madeUpFound || []).length ? ' The check found a problem with it (above), so it comes unticked: tick it to keep it.' : ''}`);
             if (op.indentFit) notes.push('Indented like the first item of its list.');
             if (op.numberFit) notes.push('Kept the line\'s number.');
             if (op.coherence) notes.push(`Tidied in the final read of the card${op.coherence.reason ? `: ${op.coherence.reason}` : '.'}`);

@@ -2302,3 +2302,39 @@ test('0.17.0: the portrait goes out in groups with a per-line fallback; check an
     assert.ok(index.includes('worldText(worlds, 12000)'));
 });
 
+// ---------------------------------------------------------------- 0.17.1: the Maren run of 18 Dec
+
+test('0.17.1: a numbered line\'s own number is not a figure', () => {
+    assert.deepEqual(U.numbersIn('2. With her closest person: short and plain.'), []);
+    assert.deepEqual(U.numbersIn('10. Starting to like someone: three dares.'), ['three']);
+});
+
+test('0.17.1: her real lines to him keep their words without "To Leon"; an entry for him in capitals is dropped', () => {
+    const sk = U.skeletonCard('Maren', 'Leon');
+    const reply = '<section name="SPEECH AND VOICE"><line source="#272">(To Leon, amused) "Teach you manners. ...That\'s a new one."</line><line source="#274">(To Leon) "Arm out. Fist closed."</line><line source="#276">(Dry) "Leon, sit."</line></section>'
+        + '<section name="RELATIONSHIPS"><line source="L2">LEON (the man the crown sent north)</line><line source="L2">- Now: her pupil.</line><line source="made up">DANA (her cousin)</line><line source="made up">- Now: writes twice a year.</line></section>';
+    const { ops, dropped } = U.parseFill(reply, sk, { kinds: ['speech', 'relationships'], personaNames: ['Leon Kennedy', 'Leon'] });
+    assert.deepEqual(ops.filter(o => o.fillKind === 'speech').map(o => o.text), ['(Amused) "Teach you manners. ...That\'s a new one."', '"Arm out. Fist closed."']);
+    assert.ok(dropped.some(d => d.text.includes('"Leon, sit."')), 'a quote that names him still goes');
+    const rel = ops.filter(o => o.fillKind === 'relationships');
+    assert.equal(rel.length, 1);
+    assert.ok(rel[0].text.startsWith('DANA') && !rel.some(o => /pupil/.test(o.text)), 'the LEON entry and its lines are dropped');
+    assert.ok(U.fillSystemPrompt('Maren', 'Leon').includes('whatever name or description stands in for him there') && U.fillSystemPrompt('Maren', 'Leon').includes('Never write an entry for him.'));
+});
+
+test('0.17.1: on a new card, and for the fill step, a behaviour line from one day is not a problem', () => {
+    const op = srcOp({ type: 'edit', line: 13, text: '- Wants: she texts first when she wants something and waits for an answer.', sourceText: '- Day 38 - Friday 20 June: Jules said "I always text first when I want something." (#0)' });
+    const oneDay = { ...op, sourceText: '- Day 39 - Saturday 21 June: Jules texted Ellis "It\'s over." (#2)' };
+    assert.ok(U.opWarnings(oneDay, { src: SRC }).problems.some(p => p.startsWith('From one day only')), 'an update of an existing card keeps the rule');
+    assert.ok(!U.opWarnings(oneDay, { src: { ...SRC, newCard: true } }).problems.some(p => p.startsWith('From one day')));
+    assert.ok(!U.opWarnings({ ...oneDay, source: 'fill' }, { src: SRC }).problems.some(p => p.startsWith('From one day')));
+});
+
+test('0.17.1: a fix that finds words of its own change rewrites the change in place; check findings on fill lines go to the review', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes("if (rev.find && !cardLine.includes(rev.find) && own.includes(rev.find)) {") && index.includes('rev.type = target.type;'));
+    assert.ok(index.includes("if (op && op.source === 'fill') {") && index.includes("if (op.source === 'fill') {\n                    (op.madeUpFound"));
+    assert.ok(index.includes('job.src = { newCard: !!card.virtual,'));
+});
+

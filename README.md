@@ -161,6 +161,11 @@ is checked against the message it names. A fill request cut off at the length li
 per section, and a cut-off reply keeps every complete line it wrote. When the fill step writes nothing, or some of
 its requests fail, the review says so in a warning.
 
+(0.17.1) Every line the fill step writes is the player's call: a check finding on it (made up or from the chat)
+comes to the review with the line unticked, never to the fix step. A behaviour line from one day of story is fine on a
+new card and in the fill step. Her own lines to your character keep their words, without "To Leon" in the tag; a made-up
+line about him under another name, or an entry for him, is not written.
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the
