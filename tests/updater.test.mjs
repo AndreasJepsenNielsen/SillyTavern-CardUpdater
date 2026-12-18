@@ -2415,3 +2415,14 @@ test('0.17.4: BODY is checked against every item the template lists, between the
     assert.ok(U.fillSystemPrompt('Maren', 'Leon').includes('between the legs as fully as the chest'));
 });
 
+test('0.17.5: a fill line whose source names nothing in the log is made up; notebook matches looser; looks for a match say what is good to look at', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes("if (!o.madeUp && !String(o.sourceText || '').trim()) o.madeUp = true;"));
+    assert.equal(U.expandSource('L270', ['- a', '- b']), '', 'an L-number past the log expands to nothing');
+    assert.ok(index.includes("reasoning: job.isNew ? (LOWER[s.updateThinking] || 'low') : s.updateThinking, model: s.updateModel, step: 'coherence'"));
+    const nb = ['[R] Maren heard from Leon (Day 104): he says he never had the time for manners, stands a whole night, and hears heartbeats'];
+    assert.equal(U.expandNotebook('Notebook 23', '- Leon has not had much time to learn manners (him, Day 104 - Thursday 25 March 1148).', nb), nb[0]);
+    assert.ok(U.fillSystemPrompt('Maren', 'Leon').includes('APPEARANCE says plainly what makes them good to look at, never only what is plain about them or hedged'));
+});
+

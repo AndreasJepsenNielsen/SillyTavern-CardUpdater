@@ -182,6 +182,11 @@ the heading it goes under. A fill line whose source the fix withdrew is checked 
 line needs no message quote. BODY is checked against every item the template lists for it: nipple colour, pubic hair,
 the lips (shape and colour) or the cock (cut or uncut) and balls, ass, skin, how arousal shows, how marks show.
 
+(0.17.5) A fill line whose source names nothing the log has (an L-number past its end, "trackers") is made up. A
+notebook source matches its line more loosely. For a character the story brought in as a match, a rival or a
+temptation, APPEARANCE says plainly what makes them good to look at. A new card's final read starts one thinking
+level lower (it ran out of room at the setting on every run).
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the

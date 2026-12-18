@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.17.4'; // keep in step with manifest.json
+const VERSION = '0.17.5'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -826,7 +826,9 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
         }
         for (const o of found) {
             o.id = nextId++;
-            if (!o.madeUp && !/^#\d+/.test(o.sourceText)) o.sourceText = expandSource(o.sourceText, job.log);
+            if (!o.madeUp && !/^#\d+/.test(o.sourceText)) o.sourceText = expandNotebook(expandSource(o.sourceText, job.log), o.text, job.notebook || []);
+            // (0.17.5) A source that names nothing the log has ("L270" for message #270, "trackers") leaves the line made up.
+            if (!o.madeUp && !String(o.sourceText || '').trim()) o.madeUp = true;
         }
         ops.push(...found);
         placed = resolveOps(job.content, [...placed, ...found], job.ranges, { dates: job.dates }).filter(o => !o.invalid);
@@ -1264,7 +1266,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     const settle2 = p => p.then(r => ({ r }), e => ({ e }));
     const coherenceAsk = doCoherence ? settle2(sendWithRetry(s, coherenceSystemPrompt(c.name1), coherenceUserPrompt({
         card: numberAfter(aft, likely), title: card.title, storyDate: job.storyDate, days: job.days,
-    }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'coherence', calls, onProgress: progress('reading the whole card as it will be') })) : null;
+    }), { signal, reasoning: job.isNew ? (LOWER[s.updateThinking] || 'low') : s.updateThinking, model: s.updateModel, step: 'coherence', calls, onProgress: progress('reading the whole card as it will be') })) : null; // (0.17.5) a new card's final read thinks one level lower: at the setting it ran out of room every run
     const cutAsk = cands.length ? settle2(sendWithRetry(s, cutSystemPrompt(c.name1), cutUserPrompt({
         card: numberAfter(aft, likely), title: card.title, candidates: cands, tokens: size.tokens, limit: tier.limit, entryTokens: size.entryTokens, entryCap: size.entryCap,
     }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'cut', calls, onProgress: progress('choosing what to cut for size') })) : null;

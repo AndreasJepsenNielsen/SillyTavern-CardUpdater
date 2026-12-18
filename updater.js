@@ -939,7 +939,7 @@ export function expandNotebook(sourceText, newText, notebook = []) {
         const hit = [...want].filter(x => w.has(x)).length / Math.max(1, want.size);
         if (hit > score) { score = hit; best = n; }
     }
-    if (!best || score < 0.5) return t;
+    if (!best || score < 0.25) return t; // (0.17.5) the notebook often words it differently
     return t.replace(/\bnotebook(?:\s+(?:line|row|entry))?\s*#?\d*/i, '').replace(/^[\s,;]+|[\s,;]+$/g, '').split('\n').concat(best).filter(x => x.trim()).join('\n');
 }
 
@@ -4253,7 +4253,7 @@ WHAT GOES IN
 4. KNOWLEDGE holds only what they had a way to know.
 5. Sample lines: their real lines first, copied exactly from THEIR LINES IN THE STORY, each with its message number as its source. The rest are new lines in the same voice, by the template's rules for sample lines.${adult ? `
 6. BODY and INTIMACY are written for this adult, from the story where it has shown something and made up to fit them where it hasn't, by the template's rules for those sections: every item the template lists for BODY, between the legs as fully as the chest; every part named by its plain word, no stand-in words; INTIMACY described, never quoted.` : ''}
-7. Looks (APPEARANCE, BODY): what the scenes show of them goes in first, as the story has it. Where the story is silent, their looks follow why the story brought them in: brought in as a match, a rival or a temptation, they are as striking as that role needs beside the others in it (HOW THE OTHER LEADS LOOK); otherwise whatever fits who they are. APPEARANCE gives their face, hair, eyes, height and build, then how they dress; BODY gives everything the template lists for it.
+7. Looks (APPEARANCE, BODY): what the scenes show of them goes in first, as the story has it. Where the story is silent, their looks follow why the story brought them in: brought in as a match, a rival or a temptation, they are as striking as that role needs beside the others in it (HOW THE OTHER LEADS LOOK), and APPEARANCE says plainly what makes them good to look at, never only what is plain about them or hedged ("handsome rather than pretty"); otherwise whatever fits who they are. APPEARANCE gives their face, hair, eyes, height and build, then how they dress; BODY gives everything the template lists for it.
 - Where the template asks for a show, a transcript or an episode summary, use the story instead.
 - Dates: the story's day and date in full, the way the chat headers write them (STORY DAYS); for what happened before the story, a month and year or an age. Never words that count from a day.
 - Write each section at about the size given, in the template's layout for it (numbered PERSONALITY points, a dated HISTORY list, KNOWLEDGE in its format, a paragraph then labelled sample lines in SPEECH AND VOICE, one plain line each elsewhere).
