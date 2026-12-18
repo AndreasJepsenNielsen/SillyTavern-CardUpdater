@@ -2169,7 +2169,7 @@ test('0.16.0: the fill step gets the v13 template word for word, minus the liste
 
 test('0.16.0: the fill plan runs the facts first, then the rest side by side, only for the sections asked', () => {
     assert.deepEqual(U.fillPlan(U.LEAD_KINDS)[0], [['identity', 'history', 'knowledge', 'relationships']]);
-    assert.equal(U.fillPlan(U.LEAD_KINDS)[1].length, 5);
+    assert.equal(U.fillPlan(U.LEAD_KINDS)[1].length, 6, '0.17.2: looks have their own request');
     assert.deepEqual(U.fillPlan(['fears', 'body']), [[['fears'], ['body']]]);
     assert.deepEqual(U.fillPlan([]), []);
     const covered = U.fillPlan(U.LEAD_KINDS).flat(2).sort();
@@ -2336,5 +2336,21 @@ test('0.17.1: a fix that finds words of its own change rewrites the change in pl
     assert.ok(index.includes("if (rev.find && !cardLine.includes(rev.find) && own.includes(rev.find)) {") && index.includes('rev.type = target.type;'));
     assert.ok(index.includes("if (op && op.source === 'fill') {") && index.includes("if (op.source === 'fill') {\n                    (op.madeUpFound"));
     assert.ok(index.includes('job.src = { newCard: !!card.virtual,'));
+});
+
+// ---------------------------------------------------------------- 0.17.2: looks
+
+test('0.17.2: looks get their own request, the story\'s scenes and the other leads\' looks, and what the template asks for is checked', () => {
+    assert.deepEqual(U.fillPlan(['appearance', 'body', 'inner']), [[['inner'], ['appearance', 'body']]]);
+    assert.deepEqual(U.looksMissing('body', 'Strong for her size, small-breasted, callused hands. Pale skin. Between her legs her hair is dark.'), ['nipples (colour and size)']);
+    assert.deepEqual(U.looksMissing('appearance', 'Dresses plainly; keeps her hair braided tight.'), ['face', 'eyes', 'height or build']);
+    assert.deepEqual(U.looksMissing('appearance', 'Tall and slim, a sharp jaw, grey eyes, black hair to the waist.'), []);
+    assert.deepEqual(U.looksMissing('identity', 'x'), []);
+    const up = U.fillUserPrompt({ name: 'Maren', card: 'C', kinds: ['appearance', 'body'], scenes: '[#270] Narrator: Maren came down the stair.', looks: ['Nyxara: - Red hair, gold eyes.'], missing: ['BODY: nipples (colour and size)'] });
+    assert.ok(up.includes('THE SCENES Maren IS IN') && up.includes('[#270] Narrator: Maren came down the stair.') && up.includes('HOW THE OTHER LEADS LOOK') && up.includes('Nyxara: - Red hair, gold eyes.'));
+    assert.ok(up.includes('YOUR LAST ANSWER LEFT OUT WHAT THE TEMPLATE ASKS FOR: BODY: nipples (colour and size).'));
+    const sys = U.fillSystemPrompt('Maren', 'Leon');
+    assert.ok(sys.includes('their looks follow why the story brought them in: brought in as a match, a rival or a temptation, they are as striking as that role needs beside the others in it'));
+    assert.ok(!/beautiful|always attractive/i.test(sys.split('THE TEMPLATE (how every card')[0]), 'no blanket beauty rule');
 });
 

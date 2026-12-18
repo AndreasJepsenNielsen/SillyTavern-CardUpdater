@@ -166,6 +166,12 @@ comes to the review with the line unticked, never to the fix step. A behaviour l
 new card and in the fill step. Her own lines to your character keep their words, without "To Leon" in the tag; a made-up
 line about him under another name, or an entry for him, is not written.
 
+(0.17.2) APPEARANCE and BODY are written in a request of their own, with the scenes the character is in (what the
+story shows of their looks goes in as it is) and the APPEARANCE lines of the other cards to measure against. Where the
+story is silent, looks follow why the story brought them in: brought in as a match, a rival or a temptation, they are
+as striking as that role needs beside the others in it. Code checks that BODY names breasts or chest, nipples, between
+the legs and skin, and APPEARANCE names face, hair, eyes and height or build; what is missing goes back once.
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the

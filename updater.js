@@ -4182,7 +4182,7 @@ export function fillTemplate(tier = 'lead') {
 /** The fill step's waves: the facts first, then the rest side by side, each reading the facts. */
 export const FILL_WAVES = [
     [['identity', 'history', 'knowledge', 'relationships']],
-    [['personality'], ['speech'], ['likes', 'fears', 'goals', 'secrets', 'coping'], ['limits', 'habits', 'standing', 'ordinary', 'social'], ['inner', 'contradictions', 'boundaries', 'appearance', 'body', 'intimacy']],
+    [['personality'], ['speech'], ['likes', 'fears', 'goals', 'secrets', 'coping'], ['limits', 'habits', 'standing', 'ordinary', 'social'], ['inner', 'contradictions', 'boundaries', 'intimacy'], ['appearance', 'body']],
 ];
 
 /** The requests of the fill step for these sections: waves of parts, empty ones left out. */
@@ -4194,7 +4194,7 @@ export function fillPlan(kinds) {
 const FILL_WEIGHT = {
     identity: 150, personality: 700, speech: 750, history: 500, knowledge: 200, likes: 220, fears: 220, goals: 100,
     secrets: 120, coping: 100, relationships: 350, limits: 200, habits: 250, standing: 100, ordinary: 100, social: 100,
-    inner: 100, appearance: 100, body: 220, contradictions: 80, boundaries: 100, intimacy: 200,
+    inner: 100, appearance: 250, body: 350, contradictions: 80, boundaries: 100, intimacy: 200,
 };
 
 /** About how many tokens a part of the fill step writes: the share of what the card still needs. */
@@ -4221,6 +4221,7 @@ WHAT GOES IN
 4. KNOWLEDGE holds only what they had a way to know.
 5. Sample lines: their real lines first, copied exactly from THEIR LINES IN THE STORY, each with its message number as its source. The rest are new lines in the same voice, by the template's rules for sample lines.${adult ? `
 6. BODY and INTIMACY are written for this adult, from the story where it has shown something and made up to fit them where it hasn't, by the template's rules for those sections: every part named by its plain word, no stand-in words, INTIMACY described, never quoted.` : ''}
+7. Looks (APPEARANCE, BODY): what the scenes show of them goes in first, as the story has it. Where the story is silent, their looks follow why the story brought them in: brought in as a match, a rival or a temptation, they are as striking as that role needs beside the others in it (HOW THE OTHER LEADS LOOK); otherwise whatever fits who they are. APPEARANCE gives their face, hair, eyes, height and build, then how they dress; BODY gives everything the template lists for it.
 - Where the template asks for a show, a transcript or an episode summary, use the story instead.
 - Dates: the story's day and date in full, the way the chat headers write them (STORY DAYS); for what happened before the story, a month and year or an age. Never words that count from a day.
 - Write each section at about the size given, in the template's layout for it (numbered PERSONALITY points, a dated HISTORY list, KNOWLEDGE in its format, a paragraph then labelled sample lines in SPEECH AND VOICE, one plain line each elsewhere).
@@ -4238,7 +4239,7 @@ THE TEMPLATE (how every card in this lorebook is written)
 ${fillTemplate(tier)}`;
 }
 
-export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], lines = [], world = '', otherCards = [], days = '', storyDate = '', size = 0 }) {
+export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], lines = [], world = '', otherCards = [], days = '', storyDate = '', size = 0, scenes = '', looks = [], missing = [] }) {
     const parts = [];
     parts.push(`THE CARD FOR ${name} AS IT STANDS (what the story already gave it):\n<card>\n${card}\n</card>`);
     parts.push(`THE SECTIONS THIS REQUEST WRITES: ${kinds.map(k => sectionHeading(k)).join(', ')}.${others.length ? ` Other requests write ${others.map(k => sectionHeading(k)).join(', ')} at the same time; leave those to them.` : ''}`);
@@ -4246,9 +4247,12 @@ export function fillUserPrompt({ name, card, kinds = [], others = [], log = [], 
     if (lines.length) parts.push(`THEIR LINES IN THE STORY (message number, the story's state, their words):\n<lines>\n${lines.join('\n')}\n</lines>`);
     if (world) parts.push(`THE WORLD (the lorebook's entries that aren't character cards):\n<world>\n${world}\n</world>`);
     if (otherCards.length) parts.push(`OTHER CARDS ON ${name} (lines of other characters' cards that name them):\n<cards>\n${otherCards.join('\n')}\n</cards>`);
+    if (scenes) parts.push(`THE SCENES ${name} IS IN (what the story shows of their looks goes in as it is):\n<scenes>\n${scenes}\n</scenes>`);
+    if (looks.length) parts.push(`HOW THE OTHER LEADS LOOK (their APPEARANCE lines, to measure against):\n<looks>\n${looks.join('\n')}\n</looks>`);
     if (storyDate) parts.push(`CURRENT STORY DATE: ${storyDate}`);
     if (days) parts.push(days);
     if (size) parts.push(`SIZE: these sections together about ${size.toLocaleString('en-US')} tokens.`);
+    if (missing.length) parts.push(`YOUR LAST ANSWER LEFT OUT WHAT THE TEMPLATE ASKS FOR: ${missing.join('; ')}. Write these sections again whole, with it.`);
     parts.push('Write the sections. Return only <section> blocks.');
     return parts.join('\n\n');
 }
@@ -4370,3 +4374,24 @@ export function briefOp(op) {
     const text = op.type === 'remove' ? String(op.oldLine ?? '').trim() : (op.result || [String(op.text ?? '')]).join(' / ').trim();
     return `#${op.id} ${what}${op.label ? ` (${op.label})` : ''}: ${text.slice(0, 220)}${text.length > 220 ? '…' : ''}`;
 }
+
+/**
+ * (0.17.2) What a fill step's APPEARANCE or BODY leaves out of what the template asks for, by plain words. BODY:
+ * breasts or chest, nipples, between the legs, skin. APPEARANCE: face, hair, eyes, height or build.
+ */
+export function looksMissing(kind, text) {
+    const t = String(text ?? '');
+    const need = kind === 'body' ? [
+        ['breasts or chest', /\b(?:breast\w*|chest\w*|tits|bust\w*)\b/i],
+        ['nipples (colour and size)', /\bnipples?\b/i],
+        ['between the legs (and the hair there)', /\b(?:pubic|between (?:her|his|their) legs|pussy|cock|penis|vulva|labia|bush)\b/i],
+        ['skin', /\bskin\b/i],
+    ] : kind === 'appearance' ? [
+        ['face', /\b(?:face|features|jaw|cheek(?:bone)?s?|mouth|lips|nose|brows?)\b/i],
+        ['hair', /\bhair\b/i],
+        ['eyes', /\beyes?\b/i],
+        ['height or build', /\b(?:tall|short|height|build|frame|figure|slim|slender|lean|curv\w*|stocky|petite|willowy|athletic|broad)\b/i],
+    ] : [];
+    return need.filter(([, re]) => !re.test(t)).map(([label]) => label);
+}
+

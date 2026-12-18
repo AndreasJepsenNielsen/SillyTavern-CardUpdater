@@ -12,7 +12,7 @@ import {
     parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet, checkLogLines, retellings, unreferencedHistory,
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
     canonOp, uncardedPeople, spokenLines, identityAge, skeletonCard, addSections, missingKinds, finishCard, fillPlan,
-    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice,
+    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice, looksMissing,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.17.1'; // keep in step with manifest.json
+const VERSION = '0.17.2'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -705,6 +705,32 @@ async function worldText(worlds, maxChars = 24000) {
     return out.join('\n\n');
 }
 
+/** (0.17.2) One section (by kind) of each other character card, "Name: line" per line, for the fill step's looks. */
+async function otherCardSections(worlds, card, kind, maxChars = 6000) {
+    const c = ctx();
+    const out = [];
+    let size = 0;
+    for (const world of worlds) {
+        let data;
+        try {
+            data = await c.loadWorldInfo(world);
+        } catch {
+            continue;
+        }
+        for (const [uid, e] of Object.entries(data?.entries || {})) {
+            if (!e || e.disable || typeof e.content !== 'string' || !looksLikeCard(e.content) || (world === card.world && String(uid) === String(card.uid))) continue;
+            const r = sectionRanges(e.content).find(x => x.kind === kind && !x.inline);
+            if (!r) continue;
+            const who = String(e.comment || (e.key || [])[0] || `Entry ${uid}`);
+            const text = e.content.split(/\r?\n/).slice(r.start + 1, r.end).filter(l => l.trim()).map(l => `${who}: ${l.trim()}`).join('\n');
+            if (!text || size + text.length > maxChars) continue;
+            out.push(text);
+            size += text.length;
+        }
+    }
+    return out;
+}
+
 /** (0.16.0) Lines of the other character cards that name this character, for the fill step. */
 async function otherCardLines(worlds, card, max = 80) {
     const c = ctx();
@@ -735,6 +761,10 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
     const worlds = card.worlds || [card.world];
     const [world, otherCards] = await Promise.all([worldText(worlds, 12000), otherCardLines(worlds, card)]); // (0.17.0) about 3k tokens of world
     const lines = spokenLines(c.chat, card.names, 60, { numbers: true });
+    // (0.17.2) The request for their looks reads the story's own narration of them, and how the other leads look.
+    const wantsLooks = kinds.includes('appearance') || kinds.includes('body');
+    const scenes = wantsLooks ? sceneText(c.chat, card.names, { from: 0, userName: c.name1, maxChars: 24000 }).text : '';
+    const looks = wantsLooks ? await otherCardSections(worlds, card, 'appearance', 6000) : [];
     let placed = base.filter(o => !o.invalid);
     const ops = [];
     const dropped = [];
@@ -746,9 +776,11 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
         const age = identityAge(after.text);
         const adult = !(age !== null && age < 18);
         const parts = wave.map(p => (adult ? p : p.filter(k => k !== 'body' && k !== 'intimacy'))).filter(p => p.length);
-        const ask = (part, split = true) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult }), fillUserPrompt({
+        const isLooks = part => part.includes('appearance') || part.includes('body');
+        const ask = (part, split = true, missing = []) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult }), fillUserPrompt({
             name: card.title, card: after.text, kinds: part, others: kinds.filter(k => !part.includes(k)), log: job.log,
             lines: part.includes('speech') || part.includes('personality') ? lines : [], world, otherCards,
+            scenes: isLooks(part) ? scenes : '', looks: isLooks(part) ? looks : [], missing,
             days: job.days, storyDate: job.storyDate,
             size: fillBudget(part, kinds, { cardTokens: approxTokens(after.text.length), target: card.virtual ? 4500 : 0, tier: job.tier.tier }),
         }), {
@@ -766,19 +798,32 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
         const got = await Promise.allSettled(parts.map(part => ask(part)));
         if (signal?.aborted) throw got.find(g => g.status === 'rejected')?.reason || new Error('Cancelled.');
         const found = [];
-        got.forEach((g) => {
+        for (const g of got) {
             if (g.status !== 'fulfilled') {
                 failedParts++;
                 console.warn(LOG, 'a fill request failed; the other parts are kept', g.reason);
-                return;
+                continue;
             }
             for (const [part, text] of g.value) {
                 raws.push([`Fill reply (${part.map(x => sectionHeading(x).toLowerCase()).join(', ')})`, text]);
-                const parsedFill = parseFill(text, job.content, { kinds: part, personaNames });
+                let parsedFill = parseFill(text, job.content, { kinds: part, personaNames });
+                // (0.17.2) Looks that leave out what the template asks for go back once, with what is missing.
+                const missing = isLooks(part) ? part.flatMap(k => looksMissing(k, parsedFill.ops.filter(o => o.fillKind === k).map(o => o.text).join('\n')).map(m => `${sectionHeading(k)}: ${m}`)) : [];
+                if (missing.length && !signal?.aborted) {
+                    try {
+                        const again = (await ask(part, false, missing))[0][1];
+                        raws.push([`Fill reply, again for what was missing (${missing.join('; ')})`, again]);
+                        const re = parseFill(again, job.content, { kinds: part, personaNames });
+                        if (re.ops.length) parsedFill = re;
+                    } catch (err) {
+                        if (signal?.aborted) throw err;
+                        console.warn(LOG, 'asking again for the missing looks failed; keeping the first answer', err);
+                    }
+                }
                 dropped.push(...parsedFill.dropped);
                 found.push(...parsedFill.ops);
             }
-        });
+        }
         for (const o of found) {
             o.id = nextId++;
             if (!o.madeUp && !/^#\d+/.test(o.sourceText)) o.sourceText = expandSource(o.sourceText, job.log);
