@@ -12,7 +12,7 @@ import {
     parseOpsCheck, fixSystemPrompt, fixUserPrompt, opWarnings, opRepeats, wordDiff, nearRepeats, cardTier, sizeWarnings, originalLineSet, checkLogLines, retellings, unreferencedHistory,
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
     canonOp, uncardedPeople, spokenLines, identityAge, skeletonCard, addSections, missingKinds, finishCard, fillPlan,
-    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice, looksMissing, expandNotebook,
+    fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice, looksMissing, expandNotebook, sharedContext, fillTemplate,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
@@ -22,7 +22,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.17.6'; // keep in step with manifest.json
+const VERSION = '0.18.0'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -349,16 +349,52 @@ async function sendWithRetry(s, system0, user, opts) {
     const cap = s.testMode ? TEST_TOKENS : STEP_TOKENS[step];
     const base = { ...opts };
     if (cap && (!base.maxTokens || s.testMode)) base.maxTokens = Math.min(Number(base.maxTokens || s.maxTokens) || cap, cap);
-    const once = async (sys, o, retry) => {
-        const rec = { step: opts.stepLabel || step || 'request', at: Date.now(), inChars: sys.length + user.length, retry: retry || '' };
+    // (0.18.0) The run's shared context (the log, the story days, the notebook, the tracker rows, the scenes, the
+    // template) goes first in every request, the same each time, and the copy inside this request's own text
+    // becomes a pointer to it. The first request after it is set goes alone; the others wait for its first token,
+    // so the provider's cache already holds it. Every request of the run stays on the run's provider.
+    const run = Array.isArray(opts.calls) ? (opts.calls.run ||= {}) : null;
+    // Only the direct endpoint sends the shared context; a connection profile or the chat's own connection gets
+    // each request whole, as before.
+    const shared = s.source === 'profile' || s.source === 'chat' ? null : (run?.shared || null);
+    let userText = user;
+    let systemText = system;
+    if (shared) {
+        for (const [label, text] of shared.blocks) {
+            if (!text || text.length < 200) continue;
+            const mark = `(${label}: in the shared context at the top)`;
+            userText = userText.split(text).join(mark);
+            systemText = systemText.split(text).join(mark);
+        }
+        if (!run.warm) {
+            let done;
+            run.warm = new Promise((r) => { done = r; });
+            run.warmDone = () => { done(); run.warmDone = null; };
+        } else if (run.warmDone) {
+            await Promise.race([run.warm, new Promise(r => setTimeout(r, 60000))]);
+        }
+    }
+    const once = async (sys0, o, retry) => {
+        const sys = sys0 === system ? systemText : (shared ? sys0.split(system).join(systemText) : sys0);
+        const rec = { step: opts.stepLabel || step || 'request', at: Date.now(), inChars: sys.length + userText.length + (shared ? shared.text.length : 0), retry: retry || '' };
         if (Array.isArray(opts.calls)) opts.calls.push(rec);
+        const onProgress0 = o.onProgress;
         try {
-            return await send(s, sys, user, { ...o, onMeta: (m) => { rec.meta = m; } });
+            return await send(s, sys, userText, {
+                ...o,
+                prefix: shared ? shared.text : '',
+                pin: run?.pin || '',
+                onProvider: (p) => { if (run && !run.pin) run.pin = p; },
+                onProgress: (x) => { if (run?.warmDone && shared) run.warmDone(); if (onProgress0) onProgress0(x); },
+                onMeta: (m) => { rec.meta = m; if (run?.warmDone && shared) run.warmDone(); },
+            });
         } catch (err) {
             rec.error = err?.message || String(err);
+            if (run?.warmDone && shared) run.warmDone();
             throw err;
         } finally {
             rec.ms = Date.now() - rec.at;
+            if (run?.warmDone && shared) run.warmDone();
         }
     };
     try {
@@ -763,7 +799,7 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
     const lines = spokenLines(c.chat, card.names, 60, { numbers: true });
     // (0.17.2) The request for their looks reads the story's own narration of them, and how the other leads look.
     const wantsLooks = kinds.includes('appearance') || kinds.includes('body');
-    const scenes = wantsLooks ? sceneText(c.chat, card.names, { from: 0, userName: c.name1, maxChars: 24000 }).text : '';
+    const scenes = wantsLooks ? (calls.run?.shared?.scenes || sceneText(c.chat, card.names, { from: 0, userName: c.name1, maxChars: 24000 }).text) : '';
     const looks = wantsLooks ? await otherCardSections(worlds, card, 'appearance', 6000) : [];
     let placed = base.filter(o => !o.invalid);
     const ops = [];
@@ -777,7 +813,8 @@ async function runFill(job, base, { card, kinds, s, signal, calls, progress, per
         const adult = !(age !== null && age < 18);
         const parts = wave.map(p => (adult ? p : p.filter(k => k !== 'body' && k !== 'intimacy'))).filter(p => p.length);
         const isLooks = part => part.includes('appearance') || part.includes('body');
-        const ask = (part, split = true, missing = []) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult, kinds: part }), fillUserPrompt({
+        const fromShared = !!calls.run?.shared?.template;
+        const ask = (part, split = true, missing = []) => sendWithRetry(s, fillSystemPrompt(card.title, c.name1, { newCard: !!card.virtual, tier: job.tier.tier, adult, kinds: fromShared ? null : part }), fillUserPrompt({
             name: card.title, card: after.text, kinds: part, others: kinds.filter(k => !part.includes(k)), log: job.log,
             lines: part.includes('speech') || part.includes('personality') ? lines : [], world, otherCards,
             scenes: isLooks(part) ? scenes : '', looks: isLooks(part) ? looks : [], missing, trackers: job.trackers || '', notebook: job.notebook || [],
@@ -958,6 +995,10 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         limit: tier.limit,
         tier, original, authorKnown, calls, started: started0, created, fillKinds, isNew: !!card.virtual,
     };
+    // (0.18.0) The run's shared context, first in every request from here on (see sendWithRetry).
+    const scenesEarly = portraitOn || fillKinds.includes('appearance') || fillKinds.includes('body')
+        ? sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) && !fillKinds.length ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS }) : null;
+    calls.run = { ...(calls.run || {}), shared: sharedContext(card.title, job, { scenes: scenesEarly?.text || '', template: fillKinds.length ? fillTemplate(job.tier.tier) : '' }) };
     // Where he stands, or a term he set, in his words: every one must end up in the Knows list of his entry.
     job.stances = stanceLines(job.log);
     // The whole log kept for this card, for telling whether a later scene calls back to a history beat.
@@ -1079,7 +1120,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         trackers: job.trackers, storyDate: job.storyDate, ops: ops.filter(o => !o.invalid),
         tokens: job.tokens, limit: job.limit, days: job.days, notebook: job.notebook, toTest: part,
     }), { signal, reasoning: s.updateThinking, model: s.updateModel, step: 'sweep', stepLabel: sweepParts.length > 1 ? `sweep (part ${k + 1} of ${sweepParts.length})` : 'sweep', calls, onProgress: progress('looking for lines that are no longer true') })), signal)) : null;
-    const scenes = portraitOn ? sceneText(c.chat, card.names, { from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, userName: c.name1, maxChars: SCENE_CHARS }) : null;
+    const scenes = portraitOn ? scenesEarly : null;
     // (0.17.0) The entry's field lines in one request, the other lines naming him in groups of four, side by side:
     // the scenes go out once per group, not once per line. A group cut off at the length limit goes out again as
     // one request per line (the 0.15.13 way).
@@ -1705,7 +1746,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
                 if (fixParts.length === 1 && !mine.length && !extra.length) return { card: job.numbered, ops: sortedNow, brief: [] };
                 return partView(job, mine, sortedNow, extra);
             };
-            fixReply = await allParts(fixParts.map((p, k) => { const v = fixView(p); return sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines }), fixUserPrompt({
+            fixReply = await allParts(fixParts.map((p, k) => { const v = fixView(p); return sendWithRetry(s, fixSystemPrompt(c.name1, { portrait: !!job.portraitLines, compact: !(p.stale || p.missing || p.stances || p.lint || p.before) }), fixUserPrompt({
                 card: v.card, title, sections: job.sections, log: job.log, trackers: job.trackers, storyDate: job.storyDate,
                 ops: v.ops, brief: v.brief,
                 problems: p.problems || [],
@@ -2269,7 +2310,7 @@ function requestsTable(job) {
         const u = m.usage || {};
         const reason = u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens;
         const tok = u.prompt_tokens !== undefined
-            ? `${u.prompt_tokens} in, ${u.completion_tokens} out${reason !== undefined ? ` (${reason} thinking)` : ''}${u.cost !== undefined ? `, $${Number(u.cost).toFixed(4)}` : ''}`
+            ? `${u.prompt_tokens} in${u.prompt_tokens_details?.cached_tokens ? ` (${u.prompt_tokens_details.cached_tokens} cached)` : ''}, ${u.completion_tokens} out${reason !== undefined ? ` (${reason} thinking)` : ''}${u.cost !== undefined ? `, $${Number(u.cost).toFixed(4)}` : ''}`
             : `≈${Math.round(r.inChars / 4)} in (from ${r.inChars} chars)`;
         return `${r.step}${r.retry ? ` [retry: ${r.retry}]` : ''} · starts +${Math.round((r.at - t0) / 1000)} s · ${Math.round((r.ms || 0) / 1000)} s · ${tok} · thinking ${m.reasoningChars ?? '?'} chars, reply ${m.contentChars ?? '?'} chars${m.provider ? ` · ${m.provider}` : ''}${m.finishReason ? ` · ${m.finishReason}` : ''}${r.error ? ` · ERROR: ${r.error}` : ''}`;
     });

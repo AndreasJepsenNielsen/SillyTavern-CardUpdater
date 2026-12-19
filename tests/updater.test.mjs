@@ -2169,7 +2169,7 @@ test('0.16.0: the fill step gets the v13 template word for word, minus the liste
 
 test('0.16.0: the fill plan runs the facts first, then the rest side by side, only for the sections asked', () => {
     assert.deepEqual(U.fillPlan(U.LEAD_KINDS)[0], [['identity', 'history', 'knowledge', 'relationships']]);
-    assert.equal(U.fillPlan(U.LEAD_KINDS)[1].length, 6, '0.17.2: looks have their own request');
+    assert.equal(U.fillPlan(U.LEAD_KINDS)[1].length, 2, '0.18.0: who they are in one request, looks in their own');
     assert.deepEqual(U.fillPlan(['fears', 'body']), [[['fears'], ['body']]]);
     assert.deepEqual(U.fillPlan([]), []);
     const covered = U.fillPlan(U.LEAD_KINDS).flat(2).sort();
@@ -2449,5 +2449,59 @@ test('0.17.6: made-up lines skip the log check; their soft problems are shown, n
     const SOFT_RE = /^(?:Retells the|The new line is \d+ words long|Says the same thing as line|Built from one occasion|Records what was said without their words|Gives what was said in other words|From one day only)/;
     for (const t of ['Retells the Day 104 event, also in LEON.', 'The new line is 78 words long.', 'Says the same thing as line 91 ("x").']) assert.ok(SOFT_RE.test(t), t);
     for (const t of ['Stand-in for a body part: the pink of her.', 'Quote not in the chat: "x".', 'Clock time: 3 PM.']) assert.ok(!SOFT_RE.test(t), t);
+});
+
+// ---------------------------------------------------------------- 0.18.0: prompt cache, one provider per run
+
+test('0.18.0: a run\'s shared context holds the log, days, notebook, rows, scenes and template, in the words the requests use', () => {
+    const job = { log: ['- Day 104: met. (#270: "x")'], days: 'STORY DAYS: Day 104 is Thursday 25 March.', notebook: ['[R] Maren heard from Leon: blood.'], trackers: 'Maren | body: green dress' };
+    const sh = U.sharedContext('Maren', job, { scenes: '[#270] Narrator: she came down.', template: 'CHARACTER CARD TEMPLATE — v13' });
+    assert.ok(sh.text.startsWith('SHARED CONTEXT FOR THIS CARD (Maren).') && sh.text.endsWith('=== END OF THE SHARED CONTEXT ==='));
+    assert.deepEqual(sh.blocks.map(b => b[0]), ['THE CARD TEMPLATE', 'THE LOG OF Maren', 'STORY DAYS', 'THE NOTEBOOK LINES NAMING Maren', 'THE TRACKER ROWS ABOUT Maren', 'THE SCENES Maren IS IN']);
+    // The log block is exactly what the prompts print inside <log>, so a request's copy can point to it.
+    const up = U.fillUserPrompt({ name: 'Maren', card: 'C', kinds: ['identity'], log: job.log });
+    assert.ok(up.includes(sh.blocks[1][1]));
+    assert.equal(U.sharedContext('X', { log: [] }).blocks.length, 0);
+});
+
+test('0.18.0: the shared context goes first in the system message, and a pinned run asks for its provider first', async () => {
+    const C = await import('../connection.js');
+    assert.equal(C.providerSlug('BaseTen'), 'baseten');
+    assert.equal(C.providerSlug('Google AI Studio'), 'google-ai-studio');
+    const bodies = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        bodies.push(JSON.parse(init.body));
+        const sse = 'data: {"provider":"Parasail","choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":8}}}\n\ndata: [DONE]\n\n';
+        return new Response(sse, { status: 200 });
+    };
+    try {
+        const s = { source: 'openai', apiUrl: 'https://openrouter.ai/api/v1', apiModel: 'z-ai/glm', fastestProvider: true };
+        let seen = '';
+        let meta = null;
+        const out = await C.send(s, 'STEP RULES', 'USER', { prefix: 'SHARED', onProvider: p => { seen = p; }, onMeta: m => { meta = m; } });
+        assert.equal(out, 'ok');
+        assert.equal(bodies[0].messages[0].content, 'SHARED\n\nSTEP RULES');
+        assert.deepEqual(bodies[0].provider, { sort: 'throughput' });
+        assert.equal(seen, 'Parasail');
+        assert.equal(meta.usage.prompt_tokens_details.cached_tokens, 8);
+        await C.send(s, 'STEP RULES', 'USER', { prefix: 'SHARED', pin: 'Parasail' });
+        assert.deepEqual(bodies[1].provider, { order: ['parasail'], allow_fallbacks: true });
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+test('0.18.0: requests point to the shared context, the first warms the cache, the run is pinned; fill in 3 requests; a compact fix prompt', async () => {
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes('const mark = `(${label}: in the shared context at the top)`;') && index.includes('await Promise.race([run.warm,'));
+    assert.ok(index.includes("onProvider: (p) => { if (run && !run.pin) run.pin = p; },") && index.includes("pin: run?.pin || '',"));
+    assert.ok(index.includes('calls.run = { ...(calls.run || {}), shared: sharedContext('));
+    assert.ok(index.includes('(${u.prompt_tokens_details.cached_tokens} cached)'));
+    assert.equal(U.fillPlan(U.LEAD_KINDS).flat().length, 3, 'three fill requests for a lead card');
+    const compact = U.fixSystemPrompt('Leon', { compact: true });
+    assert.ok(compact.length < U.fixSystemPrompt('Leon').length / 4 && compact.includes('WHAT TO RETURN') && compact.includes('<drop op="3">') && compact.includes('Each problem below says which rule the change breaks'));
+    assert.ok(index.includes('compact: !(p.stale || p.missing || p.stances || p.lint || p.before)'));
 });
 

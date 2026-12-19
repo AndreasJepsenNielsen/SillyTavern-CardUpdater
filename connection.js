@@ -54,7 +54,7 @@ export function isLooping(text, { tail = 300, window = 40000, repeats = 3 } = {}
  * Reads a streamed (SSE) chat completion. Stops early when the thinking or the reply starts repeating itself.
  * @returns {Promise<{content: string, reasoningChars: number, reasoningTail: string, finishReason: string}>} the reply without reasoning
  */
-export async function readStream(response, onProgress) {
+export async function readStream(response, onProgress, onProvider) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let content = '';
@@ -81,7 +81,10 @@ export async function readStream(response, onProgress) {
                     const parsed = JSON.parse(data);
                     if (parsed.error) throw new Error(parsed.error.message || JSON.stringify(parsed.error));
                     if (parsed.usage) usage = parsed.usage;
-                    if (parsed.provider) provider = String(parsed.provider);
+                    if (parsed.provider && !provider) {
+                        provider = String(parsed.provider);
+                        if (onProvider) onProvider(provider); // (0.18.0) for keeping the rest of the run on it
+                    }
                     const choice = parsed.choices?.[0] || {};
                     if (choice.finish_reason) finishReason = String(choice.finish_reason);
                     const delta = choice.delta || {};
@@ -265,6 +268,11 @@ export function parseBodyParams(text) {
 
 const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** (0.18.0) OpenRouter's slug for a provider name as its replies give it ("BaseTen" → "baseten", "Google AI Studio" → "google-ai-studio"). */
+export function providerSlug(name) {
+    return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
 /** Merges extra fields into a request body. A field set to null is removed. @returns {object} the body */
 export function mergeBody(body, extra) {
     for (const [k, v] of Object.entries(extra || {})) {
@@ -275,7 +283,7 @@ export function mergeBody(body, extra) {
     return body;
 }
 
-async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reasoning, model, onMeta } = {}) {
+async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reasoning, model, onMeta, prefix = '', pin = '', onProvider } = {}) {
     const endpoint = completionsUrl(s.apiUrl);
     if (!endpoint) throw new Error('Set the endpoint URL in Card Updater settings.');
     const modelName = String(model || s.apiModel || '').trim();
@@ -284,7 +292,9 @@ async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reas
     if (s.apiKey) headers.Authorization = `Bearer ${s.apiKey}`;
     const body = {
         model: modelName,
-        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+        // (0.18.0) A run's shared context goes first, the same in every request of the run, so the provider's
+        // prompt cache serves it after the first request.
+        messages: [{ role: 'system', content: prefix ? `${prefix}\n\n${system}` : system }, { role: 'user', content: user }],
         temperature: Number.isFinite(Number(s.temperature)) ? Number(s.temperature) : 0.8,
         stream: true,
     };
@@ -293,7 +303,10 @@ async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reas
     if (limit > 0) body.max_tokens = limit;
     // OpenRouter (0.14.0): the fastest provider first unless turned off, and the token counts back for the run report.
     if (/openrouter\.ai/i.test(endpoint)) {
-        if (s.fastestProvider !== false) body.provider = { sort: 'throughput' };
+        // (0.18.0) The rest of a run stays on the provider that served its first request, where the cache is; any
+        // other provider only if that one fails.
+        if (pin) body.provider = { order: [providerSlug(pin)], allow_fallbacks: true };
+        else if (s.fastestProvider !== false) body.provider = { sort: 'throughput' };
         body.usage = { include: true };
     }
     const extra = parseBodyParams(s.bodyParams);
@@ -317,7 +330,7 @@ async function sendDirect(s, system, user, { signal, onProgress, maxTokens, reas
         if (response.status === 401) throw new Error('The endpoint answered 401 Unauthorized. Check the API key.');
         throw new Error(`The endpoint answered ${response.status}: ${text.slice(0, 300)}`);
     }
-    const { content, reasoningChars, reasoningTail, finishReason, usage, provider } = await readStream(response, onProgress);
+    const { content, reasoningChars, reasoningTail, finishReason, usage, provider } = await readStream(response, onProgress, onProvider);
     if (onMeta) onMeta({ usage, provider, finishReason, reasoningChars, contentChars: content.length });
     if (!content.trim()) {
         if (finishReason === 'length') {

@@ -209,6 +209,19 @@ Speech lines; "always", "every time" and the like in SMALL HABITS; "cutting", "w
 dashes in speech and LIMITS lines. Like every whole-card check, they fix only lines the Updater wrote. A line from
 your stored original is listed in the review and never changed.
 
+## Cost (0.18.0): the prompt cache
+
+Every request of a card's run (after the log) starts with the same shared context: the log, the story days, the
+notebook lines, the tracker rows, the scenes and, when sections are filled, the card template. A request's own text
+points to it instead of repeating it. The first request after it is set goes alone and the others follow its first
+token, and the whole run stays on the provider that served its first request (any other only if that one fails), so
+the provider's prompt cache serves the shared part at its cache price. The run report shows "(N cached)" on each
+request. Only the direct endpoint does this; a connection profile or the chat's connection gets each request whole.
+
+A new card's fill is 3 requests: the facts; who they are (personality to intimacy, one writer for all of them, so
+nothing is told twice); and looks. A fix request that only mends flagged changes gets a short core of rules (each
+problem names its own); stale lines, notebook lines, stances and rule-breaking card lines keep the whole rule book.
+
 ## Cost (0.17.0)
 
 Requests send less of the same thing again:

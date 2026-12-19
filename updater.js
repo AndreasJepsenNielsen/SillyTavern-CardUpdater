@@ -945,8 +945,9 @@ export function expandNotebook(sourceText, newText, notebook = []) {
 
 // ---------------------------------------------------------------- fixing what the check found
 
-export function fixSystemPrompt(userName, { portrait = false } = {}) {
+export function fixSystemPrompt(userName, { portrait = false, compact = false } = {}) {
     const u = userName || 'the player character';
+    if (compact) return compactFixPrompt(fixSystemPrompt(userName, { portrait }), u);
     return `You proposed changes to one character card for a long-running roleplay. A checker compared them with the log and with the card and found problems. Fix them. The roleplay model reads this card on every turn and treats it as the truth about the character. Line numbers always refer to the card as it is now, before any change.
 
 ${updateRules(u, { portrait, stale: false })}
@@ -4231,7 +4232,8 @@ export function fillTemplate(tier = 'lead', kinds = null) {
 /** The fill step's waves: the facts first, then the rest side by side, each reading the facts. */
 export const FILL_WAVES = [
     [['identity', 'history', 'knowledge', 'relationships']],
-    [['personality'], ['speech'], ['likes', 'fears', 'goals', 'secrets', 'coping'], ['limits', 'habits', 'standing', 'ordinary', 'social'], ['inner', 'contradictions', 'boundaries', 'intimacy'], ['appearance', 'body']],
+    // (0.18.0) Who they are, in one request: one writer sees every section, so nothing is told twice.
+    [['personality', 'speech', 'likes', 'fears', 'goals', 'secrets', 'coping', 'limits', 'habits', 'standing', 'ordinary', 'social', 'inner', 'contradictions', 'boundaries', 'intimacy'], ['appearance', 'body']],
 ];
 
 /** The requests of the fill step for these sections: waves of parts, empty ones left out. */
@@ -4459,5 +4461,50 @@ export function looksMissing(kind, text) {
         ['height or build', /\b(?:tall|short|height|build|frame|figure|slim|slender|lean|curv\w*|stocky|petite|willowy|athletic|broad)\b/i],
     ] : [];
     return need.filter(([, re]) => !re.test(t)).map(([label]) => label);
+}
+
+/**
+ * (0.18.0) The shared context of one card's run: what every request about the card reads, the same text each time,
+ * so the provider's prompt cache serves it after the first request. Each block is also what a request's own text
+ * holds in the same words, which sendWithRetry turns into a pointer to it.
+ */
+export function sharedContext(title, job, { scenes = '', template = '' } = {}) {
+    const blocks = [];
+    if (template) blocks.push(['THE CARD TEMPLATE', template]);
+    if ((job.log || []).length) blocks.push([`THE LOG OF ${title}`, numberLog(job.log)]);
+    if (job.days) blocks.push(['STORY DAYS', job.days]);
+    if ((job.notebook || []).length) blocks.push([`THE NOTEBOOK LINES NAMING ${title}`, job.notebook.join('\n')]);
+    if (job.trackers) blocks.push([`THE TRACKER ROWS ABOUT ${title}`, job.trackers]);
+    if (scenes) blocks.push([`THE SCENES ${title} IS IN`, scenes]);
+    const text = [
+        `SHARED CONTEXT FOR THIS CARD (${title}). Every request about this card starts with it; what to do with it comes after it, and when a part of the request says it is "in the shared context at the top", it is the block of that name here.`,
+        ...blocks.map(([label, t]) => `=== ${label} ===\n${t}`),
+        '=== END OF THE SHARED CONTEXT ===',
+    ].join('\n\n');
+    return { text, blocks, scenes, template };
+}
+
+/**
+ * (0.18.0) The fix prompt for a request that only mends flagged changes: each problem already names the rule it
+ * breaks and what to do, so the rule book is left out and a short core stays. Stale lines, notebook lines, stances
+ * and rule-breaking card lines keep the whole prompt.
+ */
+function compactFixPrompt(full, u) {
+    const head = full.slice(0, full.indexOf('\n\n'));
+    const ret = full.slice(full.indexOf('WHAT TO RETURN'), full.indexOf('For the notebook lines the checker found missing'));
+    const tail = full.slice(full.indexOf('Fix only what the checker found.'));
+    return [
+        head,
+        `THE RULES THAT MATTER HERE
+- Each problem below says which rule the change breaks and what to do about it. Fix that and nothing else; every word the problem doesn't touch stays as it is.
+- One fact in one line and in one section; an event goes in Shared history, dated, and the other lines don't retell it.
+- Plain words, the way a person would say them; parts of the body by their plain names.
+- A change that adds something from the story names the log lines it rests on by their numbers (L12, L15); a line that records what someone said quotes their words from the log.
+- Nothing about ${u} outside the entry for ${u}, and nothing there that the log doesn't show.
+- No clock times; days as the log gives them ("Day 104 - Thursday 25 March").`,
+        'A change marked MADE UP was written on purpose where the story is silent, to fill the card: never drop it or cut parts of it for having no source. Fix only the rule it breaks, in its own words otherwise.',
+        ret.trim(),
+        tail.trim(),
+    ].join('\n\n');
 }
 
