@@ -13,6 +13,7 @@ import {
     storyDates, storyDaysNote, editableRanges, sweepSystemPrompt, sweepUserPrompt, personaEntryLines, dayLabelOps, notebookLines,
     canonOp, uncardedPeople, spokenLines, identityAge, skeletonCard, addSections, missingKinds, finishCard, fillPlan,
     fillBudget, fillSystemPrompt, fillUserPrompt, parseFill, LEAD_KINDS, sectionHeading, splitByAuthor, cardSlice, looksMissing, expandNotebook, sharedContext, fillTemplate,
+    chatDays, logLineDays, logLineQuotable, unquotableOnly, storyYears, unquotableDaysNote,
     portraitTargets, sceneText, portraitSystemPrompt, portraitUserPrompt, cardAfter, numberAfter, coherenceSystemPrompt,
     coherenceUserPrompt, applyCoherence, canonStamp, dayOf, firstMessageOfDay, keepLogBefore, readStart,
     stanceLines, missingStances, isStanceItem, linesToTest, parseHolds, outOfOrder,
@@ -22,7 +23,7 @@ import {
 import { send, testConnection, summaryceptionConnection, ModelError, THINKING_LEVELS, parseBodyParams } from './connection.js';
 
 const MODULE = 'cardUpdater';
-const VERSION = '0.18.0'; // keep in step with manifest.json
+const VERSION = '0.18.1'; // keep in step with manifest.json
 const LOG = '[Card Updater]';
 const MAX_VERSIONS = 5;
 const CHUNK_CHARS = 24000; // about 6k tokens of story per log request
@@ -1001,6 +1002,15 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     calls.run = { ...(calls.run || {}), shared: sharedContext(card.title, job, { scenes: scenesEarly?.text || '', template: fillKinds.length ? fillTemplate(job.tier.tier) : '' }) };
     // Where he stands, or a term he set, in his words: every one must end up in the Knows list of his entry.
     job.stances = stanceLines(job.log);
+    // (0.18.1) The story days the chat still has messages for. On an update, a stance (or a change) that rests only
+    // on a summary line from a day the chat no longer holds can't be sourced: it isn't asked for, and such a change
+    // is dropped before the check instead of going through the fix rounds.
+    job.msgDays = chatDays(c.chat);
+    {
+        const logDay = logLineDays(job.log);
+        const at = new Map(job.log.map((l, k) => [l, k]));
+        job.stancesDue = card.virtual ? job.stances : job.stances.filter(st => logLineQuotable(st, logDay[at.get(st)], job.msgDays));
+    }
     // The whole log kept for this card, for telling whether a later scene calls back to a history beat.
     job.logAll = log.lines.slice();
     const progress = what => ({ contentChars, reasoningChars }) => status.text(`${card.title} (${counter}): ${what}… ${elapsed()} · thinking ${reasoningChars.toLocaleString()} chars · writing ${contentChars.toLocaleString()} chars`);
@@ -1070,12 +1080,15 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
         rest: job.sections.filter(t => !/^RELATIONSHIPS\b/i.test(t)),
     };
     status.text(`${card.title} (${counter}): updating the card from ${job.log.length} log lines, ${asks.length} part${asks.length === 1 ? '' : 's'} at once…`);
+    // (0.18.1) Log days the chat has no messages for: their lines are summaries with nothing to quote, so on an update
+    // no change can rest on them. The calls are told which days, so they don't write changes that are dropped.
+    const unquotableNote = card.virtual ? '' : unquotableDaysNote(job.log, job.msgDays);
     let replies;
     try {
         replies = await Promise.all(asks.map(a => sendWithRetry(s, systemPrompt(c.name1, { portrait: portraitOn, now: a.name === nowFrom }), userPrompt({
             card: numberSome(content, a.set), title: card.title, sections: asks.length > 1 ? sectionsFor[a.name] : job.sections, log: job.log,
             trackers: job.trackers, storyDate: job.storyDate, days: job.days, notebook: a.name === 'persona' || asks.length === 1 ? job.notebook : [],
-            scope: asks.length > 1 ? scopeText[a.name] : '', now: a.name === nowFrom,
+            scope: [asks.length > 1 ? scopeText[a.name] : '', unquotableNote].filter(Boolean).join('\n\n'), now: a.name === nowFrom,
         }), {
             signal,
             reasoning: s.updateThinking,
@@ -1097,7 +1110,7 @@ async function runCard(card, kinds, read, s, block, status, signal, counter, rel
     // What a change's <source> may quote: the log, the notebook, the tracker rows and the update's own "true now" lines.
     // (0.13.0) The card's lines, for a removal that names the line that already says it; where the run started
     // reading, for finding quotes in the newest messages first.
-    job.src = { newCard: !!card.virtual, notebook: job.notebook, log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0 };
+    job.src = { newCard: !!card.virtual, notebook: job.notebook, log: job.log, extra: [...job.notebook, ...String(job.trackers || '').split('\n').filter(Boolean), ...parsed.now], chat: c.chat, lines: contentLines, from: Number.isInteger(plan.scenesFrom) ? plan.scenesFrom : 0, years: storyYears(job.log, job.days || '', job.storyDate || '', parsed.storyDate || '', job.notebook, String(job.trackers || '')) };
     let ops = resolveOps(content, parsed.ops.map((o, k) => ({ ...o, id: k + 1, source: 'update' })), ranges, { dates });
     const raws = asks.map((a, k) => [`Update reply (${a.name === 'persona' ? `entry for ${u}` : a.name === 'history' ? `${u}'s Shared history` : a.name === 'others' ? 'other entries' : 'rest of the card'})`, replies[k]]);
 
@@ -1619,10 +1632,23 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
     const say = what => status?.text(`${title} (${counter}): ${what}… ${elapsed()}`);
     // The rewrite of how they are with the player character comes from the scenes, not the log, so the log check skips it.
     // (0.17.6) Nor made-up lines: "is it in the log" can't apply to them. Code checks still run on them.
-    const live = firstOps.filter(op => !op.invalid && op.source !== 'dates' && op.source !== 'portrait' && !op.madeUp);
+    // (0.18.1) On an update, a change that rests only on summary lines from days the chat no longer has messages for
+    // can't be sourced by any fix: it is dropped here, before the check, instead of failing two fix rounds. A stance
+    // item still goes through, so it ends up in the review, blocked.
+    if (!job.isNew) {
+        for (const op of firstOps) {
+            if (isStanceItem(op, job.stances)) continue;
+            const days = unquotableOnly(op, job.log, job.msgDays);
+            if (!days) continue;
+            op.dropped = `Rests only on summary lines from ${days.join(', ')}, which the chat no longer has messages for: there is nothing to quote, so it went to neither the check nor the fix step.`;
+            op.earlyDropped = true;
+            out.dropped.push(op);
+        }
+    }
+    const live = firstOps.filter(op => !op.invalid && !op.dropped && op.source !== 'dates' && op.source !== 'portrait' && !op.madeUp);
     let ops = firstOps;
     // Stances from the log that no change puts on the card (checked in code, so it holds even when the check misses it).
-    out.stances = missingStances(job.stances || [], cardAfter(job.content, firstOps.filter(o => !o.invalid)).text, personaNames);
+    out.stances = missingStances(job.stancesDue || job.stances || [], cardAfter(job.content, firstOps.filter(o => !o.invalid && !o.dropped)).text, personaNames);
     // Every code check on every line of the card (0.12.3): a line already on the card that fails goes to the fix step;
     // a line from the original card is listed, never rewritten; a line a change wrote gets the problem itself.
     const lint0 = codeCheck(job, ops);
@@ -1712,7 +1738,7 @@ async function checkAndFix(job, firstOps, { s, status, counter, signal, elapsed,
         const bLeft = beforeLeft();
         const sLeft = staleLeft();
         const mLeft = out.missingLeft;
-        const stLeft = missingStances(job.stances || [], cardAfter(job.content, ops.filter(o => !o.invalid && !o.dropped)).text, personaNames);
+        const stLeft = missingStances(job.stancesDue || job.stances || [], cardAfter(job.content, ops.filter(o => !o.invalid && !o.dropped)).text, personaNames);
         if (!flagged.length && !lintLeft.length && !bLeft.length && !sLeft.length && !mLeft.length && !stLeft.length) break;
         if (!s.fixDrafts) break;
         if (round === 1) out.lint = lintLeft;
@@ -2156,8 +2182,12 @@ function renderOpsReview(job, result, parsed, block, { took, logInfo, edited }) 
         }
         const repeatHead = repeats.length ? `<div class="cu-warn">${repeats.length} place${repeats.length === 1 ? '' : 's'} where two lines in one entry or section say much the same, or a field label appears twice (marked below).</div>` : '';
         // Every stance he stated must be in the Knows list of his entry, in his words.
-        const stMissing = missingStances(job.stances || [], after, personaNames);
-        const stanceHead = stMissing.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>His stances not on the card yet</b> (where he stands, or a term he set; add them to the Knows list of his entry, in his words):</div>${stMissing.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}</div>` : '';
+        const stAll = missingStances(job.stances || [], after, personaNames);
+        // (0.18.1) A stance from a day the chat no longer holds can't be quoted: listed apart, for adding by hand.
+        const dueSet = new Set(job.stancesDue || job.stances || []);
+        const stMissing = stAll.filter(x => dueSet.has(x));
+        const stOld = stAll.filter(x => !dueSet.has(x));
+        const stanceHead = stMissing.length || stOld.length ? `<div class="cu-conflicts">${stMissing.length ? `<div class="cu-warn"><b>His stances not on the card yet</b> (where he stands, or a term he set; add them to the Knows list of his entry, in his words):</div>${stMissing.map(x => `<div class="cu-warn">• ${esc(x)}</div>`).join('')}` : ''}${stOld.length ? `<details><summary class="cu-muted">${stOld.length} more of his stances from days the chat no longer has messages for: nothing to quote, so no change adds them (add any you want by hand)</summary>${stOld.map(x => `<div class="cu-muted">• ${esc(x)}</div>`).join('')}</details>` : ''}</div>` : '';
         const order = outOfOrder(cardAfter(content, picked), job.dates);
         const lintHead = [
             guard.now.carried.length ? `<div class="cu-conflicts"><div class="cu-warn"><b>Lines already on the card that break a rule</b> (no ticked change fixes them; they stay as they are):</div>${guard.now.carried.map(x => `<div class="cu-warn">• line ${x.line} (${esc(x.label || 'top')}): ${esc(x.text.length > 140 ? `${x.text.slice(0, 140)}…` : x.text)} — ${esc(x.problem)}</div>`).join('')}</div>` : '',

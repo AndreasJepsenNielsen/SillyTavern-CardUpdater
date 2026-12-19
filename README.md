@@ -194,6 +194,16 @@ chat, clock times, the template's rules) go to the fix step. Each fill request g
 own sections' paragraphs and the final checks, word for word, not the other sections' paragraphs. The fix step and the
 final read, on updates too, think one level below the update setting.
 
+(0.18.1) Fewer good changes lost on updates. A source may quote what it rests on directly, whatever it calls it: a
+scene's message by its number with its words in quotes (the words may be in the message two either side of the one
+named), or a notebook line or tracker row by its words. A year the story's dates run through (January 1148 in a
+winter from December 1147 to March 1148) no longer counts as a detail the source lacks. A change that only cuts a
+clause from one of your original lines, with a source, comes to the review unticked with a warning, instead of being
+dropped: you decide whether the story shows the words are no longer true. Days the chat no longer has messages for
+(only summary lines in the log) can't back a change: the update calls are told which days they are, a change that
+rests only on them is dropped before the check instead of failing two fix rounds, and his stances from those days
+aren't asked for (they are listed apart in the review, for adding by hand). The log step has more room for thinking.
+
 ### Sections a card lacks
 
 (0.16.0) When an existing card has no heading at all for a section its tier has, the update creates it, in the

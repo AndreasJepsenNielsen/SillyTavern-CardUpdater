@@ -2505,3 +2505,109 @@ test('0.18.0: requests point to the shared context, the first warms the cache, t
     assert.ok(index.includes('compact: !(p.stale || p.missing || p.stances || p.lint || p.before)'));
 });
 
+
+// ---------------------------------------------------------------- 0.18.1: sources that point at the shared context, story years, clause cuts, days the chat no longer has
+
+const SB_CARD = `SABLE NEINVITE — Lead character
+
+KNOWLEDGE
+- Knows about the second cohort.
+- Does not know: that Thorne already knows about the four; about Virel's vials (the one room she hasn't fully searched is the floor of his study); that Thorne asked Leon whether he could put down any of them.
+
+SECRETS
+- That she saw Nyxara kiss Leon in 1141, and has told no one.
+
+RELATIONSHIPS
+
+VIREL NOCTUS
+- Wants: to beat him; to know what he hides.
+- Shared history:
+  - 1134: he was struck for arguing for her release.
+
+LEON (the fifth member of Infernal)
+- Now: Leon has seen the four of them in Virel's bed.
+- Shared history:
+  - 1134: he pushed his bread through the bars to her every night.`;
+const SB_HEAD = (d, t) => `[ 🕰️ 09:00 PM | 🗓️ ${d} | 📍 Manor ]\n${t}`;
+const SB_CHAT = Array.from({ length: 257 }, () => ({ is_user: false, name: 'GM', mes: 'Snow falls.' }));
+SB_CHAT[227] = { is_user: false, name: 'GM', mes: SB_HEAD('Day 6 - Wednesday 17 December', 'The fire cracks.') };
+SB_CHAT[229] = { is_user: true, name: 'Leon', mes: 'I say "Im going to leave the group, the manor and find my own way, my own.. someone. By myself."' };
+SB_CHAT[232] = { is_user: false, name: 'GM', mes: 'Sable says, "You know where the manor is. ...You know where I am."' };
+SB_CHAT[243] = { is_user: false, name: 'GM', mes: SB_HEAD('Day 96 - Wednesday 17 March 1148', 'Leon rides in.') };
+SB_CHAT[244] = { is_user: false, name: 'GM', mes: 'Sable steps out of shadow. "Golden boy. Three months and not a note."' };
+SB_CHAT[246] = { is_user: false, name: 'GM', mes: '"That\'s a long ride for a bath, golden boy." Later: "Keep the knife. ...It was always yours anyway."' };
+SB_CHAT[254] = { is_user: false, name: 'GM', mes: 'She takes the key ring. "I\'ll be quick, big lad."' };
+const SB_LOG = [
+    '- Day 1 - Friday 12 December: Leon returned a week early and saw Sable in bed with the others. Present: Sable, Leon. (summary: "all four froze when Sable noticed him") [no source]',
+    '- undated: Leon revealed he knew she watched from the dark when Nyxara kissed him. Present: Leon, Sable. (summary)',
+    '- Day 2 - Saturday 13 December: Leon sat meditating on the hall hearth stones; Sable joined him. Present: Leon, Sable. (summary)',
+    '- Stance: undated — Leon refused the four because he does not share. (summary)',
+    '- Day 6 - Wednesday 17 December: At the fire Leon announced he is leaving the party. Present: all five. (summary)',
+    '- Day 96 - Wednesday 17 March 1148: At the manor, Virel sent Sable for the medicine box, and her eyes went once to the floorboards under the desk. Present: Kaar, Virel, Sable (#254: "I\'ll be quick, big lad.")',
+];
+const SB_NOTEBOOK = ['[R] Over the winter (December 1147 to March 1148): In January, at the long table, he blamed Sable and Nyxara for the night Leon left, then took it back.'];
+const SB_SRC = { log: SB_LOG, extra: [...SB_NOTEBOOK], notebook: SB_NOTEBOOK, chat: SB_CHAT, years: U.storyYears(SB_LOG, SB_NOTEBOOK, 'Day 104 - Thursday 25 March 1148') };
+const sbLine = s => SB_CARD.split('\n').findIndex(l => l.includes(s)) + 1;
+const sbOp = o => U.resolveOps(SB_CARD, [{ id: 1, find: null, source: 'update', ...o }], U.updatableRanges(SB_CARD))[0];
+const sbWarn = op => U.opWarnings(op, { personaNames: ['Leon'], src: SB_SRC, original: U.originalLineSet(SB_CARD) });
+
+test('0.18.1: a source quoting a notebook line or a scene message holds, whatever it calls it', () => {
+    const virel = sbOp({ type: 'add', line: sbLine('1134: he was struck'), text: '  - January 1148: at the long table he blamed her and Nyxara for the night Leon left, then took it back.', sourceText: `GM'S NOTEBOOK 16 (shared context): "In January, at the long table, he blamed Sable and Nyxara for the night Leon left, then took it back" — the entry is headed "over the winter"; also tracker row "Virel Noctus and Nyxara Vell: Virel blamed Sable and Nyxara for Leon leaving, then took it back"` });
+    assert.deepEqual(sbWarn(virel).problems, []);
+    const scene = sbOp({ type: 'add', line: sbLine('bread through the bars'), text: '  - Day 6 - Wednesday 17 December: at the fire Leon told them "Im going to leave the group, the manor and find my own way, my own.. someone. By myself." and walked out into the snow alone; Sable said "You know where the manor is. ...You know where I am." and did not follow.', sourceText: `Scene #230 (shared context): Leon at the fire: "Im going to leave the group, the manor and find my own way, my own.. someone. By myself." — all present; Scene #232 (shared context): Sable: "You know where the manor is. ...You know where I am." — also\n${SB_LOG[4]}` });
+    assert.deepEqual(sbWarn(scene).problems, []);
+    const fake = sbOp({ type: 'add', line: sbLine('bread through the bars'), text: '  - Day 96 - Wednesday 17 March 1148: she told him "I will love you forever, golden boy."', sourceText: '#246 ("I will love you forever, golden boy.")' });
+    const p = sbWarn(fake).problems;
+    assert.ok(p.some(x => x.startsWith('Source not in the log')) && p.some(x => x.startsWith('Quote not in the chat')), 'a quote the chat doesn\'t have still fails');
+    assert.ok(U.sharedContext('Sable', { log: SB_LOG }).text.includes('Never as "the shared context"'));
+});
+
+test('0.18.1: a quote in the message two away from the one named counts', () => {
+    const op = sbOp({ type: 'add', line: sbLine('bread through the bars'), text: '  - Day 96 - Wednesday 17 March 1148: she met him with "Three months and not a note" and told him "Keep the knife. ...It was always yours anyway."', sourceText: '#246 ("Three months and not a note." / "Keep the knife. ...It was always yours anyway.")' });
+    assert.deepEqual(sbWarn(op).problems, []);
+    assert.ok(U.quoteNear('Golden boy. Three months and not a note.', SB_CHAT, 246) && !U.quoteNear('Golden boy. Three months and not a note.', SB_CHAT, 249));
+    assert.equal(U.chatQuotes('#246 ("Golden boy. Three months and not a note.")', SB_CHAT).quoted.length, 1);
+});
+
+test('0.18.1: a year the story runs through is not a detail the source must have; another year is', () => {
+    assert.deepEqual([...U.storyYears(SB_LOG, SB_NOTEBOOK)], ['1147', '1148']);
+    assert.equal(U.storyYears('paid 2000 coins').size, 0, 'a bare number is not a year');
+    const ok = sbOp({ type: 'add', line: sbLine('1134: he was struck'), text: '  - January 1148: at the long table he blamed her and Nyxara for the night Leon left, then took it back.', sourceText: 'notebook: "In January, at the long table, he blamed Sable and Nyxara for the night Leon left, then took it back"' });
+    assert.deepEqual(sbWarn(ok).problems, []);
+    const off = sbOp({ type: 'add', line: sbLine('1134: he was struck'), text: '  - January 1150: at the long table he blamed her and Nyxara for the night Leon left, then took it back.', sourceText: 'notebook: "In January, at the long table, he blamed Sable and Nyxara for the night Leon left, then took it back"' });
+    assert.ok(sbWarn(off).problems.includes('"1150" isn\'t in its source.'));
+});
+
+test('0.18.1: a sourced cut of a clause from an original line goes to the review unticked; a rewrite still fails', () => {
+    const cut = sbOp({ source: 'sweep', type: 'edit', line: sbLine('Does not know'), find: "about Virel's vials (the one room she hasn't fully searched is the floor of his study); ", text: '', sourceText: SB_LOG[5] });
+    const w = sbWarn(cut);
+    assert.deepEqual(w.problems, []);
+    assert.ok(w.untick && w.warnings.some(x => x.startsWith("Cuts the author's words: \"about Virel's vials")));
+    const bare = sbOp({ source: 'sweep', type: 'edit', line: sbLine('Does not know'), find: "about Virel's vials (the one room she hasn't fully searched is the floor of his study); ", text: '', sourceText: '' });
+    assert.ok(sbWarn(bare).problems.some(x => x.startsWith('No source quoted')), 'no source: still a problem');
+    const rewrite = sbOp({ source: 'coherence', type: 'edit', line: sbLine('Does not know'), text: "- Knows about Virel's vials: in February 1148 she lifted the floor of his study and found three vials.", sourceText: '' });
+    assert.ok(sbWarn(rewrite).problems.some(x => x.startsWith('Cuts words from the original card')));
+});
+
+test('0.18.1: days the chat no longer has: changes resting only on them are dropped before the check; their stances aren\'t asked for', async () => {
+    const days = U.chatDays(SB_CHAT);
+    assert.deepEqual([...days], [6, 96]);
+    assert.deepEqual(U.logLineDays(SB_LOG), [1, 1, 2, 2, 6, 96]);
+    const op = src => ({ source: 'update', type: 'add', result: ['  - x'], sourceText: src });
+    assert.deepEqual(U.unquotableOnly(op(SB_LOG[2]), SB_LOG, days), ['Day 2']);
+    assert.deepEqual(U.unquotableOnly(op(`${SB_LOG[1]}\n${SB_LOG[0]}`), SB_LOG, days), ['Day 1'], 'an undated line takes the day before it');
+    assert.equal(U.unquotableOnly(op(SB_LOG[4]), SB_LOG, days), null, 'Day 6 has messages: the fix step may still quote them');
+    assert.equal(U.unquotableOnly(op(`${SB_LOG[2]}\n#244 ("Golden boy. Three months")`), SB_LOG, days), null);
+    assert.equal(U.unquotableOnly(op(`${SB_LOG[2]}\nsomething else`), SB_LOG, days), null);
+    assert.equal(U.unquotableOnly({ ...op(SB_LOG[2]), madeUp: true }, SB_LOG, days), null);
+    assert.equal(U.unquotableOnly({ ...op(SB_LOG[2]), source: 'sweep' }, SB_LOG, days), null);
+    assert.equal(U.unquotableOnly(op(SB_LOG[2]), SB_LOG, new Set()), null, 'a chat without dated headers: nothing to go by');
+    assert.ok(!U.logLineQuotable(SB_LOG[3], 2, days) && U.logLineQuotable(SB_LOG[5], 96, days));
+    assert.ok(U.unquotableDaysNote(SB_LOG, days).startsWith('THE DAYS THE CHAT NO LONGER HAS: Day 1 to Day 2.'));
+    assert.equal(U.unquotableDaysNote(SB_LOG, new Set([1, 2, 6, 96])), '');
+    const fs = await import('node:fs');
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.ok(index.includes('const days = unquotableOnly(op, job.log, job.msgDays);') && index.includes('if (isStanceItem(op, job.stances)) continue;'));
+    assert.ok(index.includes('missingStances(job.stancesDue || job.stances || [],'));
+    assert.equal(U.STEP_TOKENS.log, 20000);
+});

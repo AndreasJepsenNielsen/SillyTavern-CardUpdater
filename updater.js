@@ -477,7 +477,7 @@ This step decides only ${d[0]}. One pass: take each item once, decide it in a sh
 }
 
 /** The most tokens a step may use, thinking included (0.14.0). */
-export const STEP_TOKENS = { log: 12000, update: 24000, sweep: 16000, portrait: 16000, check: 12000, fix: 20000, coherence: 10000, cut: 8000, fill: 24000 };
+export const STEP_TOKENS = { log: 20000, update: 24000, sweep: 16000, portrait: 16000, check: 12000, fix: 20000, coherence: 10000, cut: 8000, fill: 24000 };
 
 // ---------------------------------------------------------------- step 1: the character's log
 
@@ -659,6 +659,86 @@ const STANCE_RE = /^\s*-\s*(?:[^:\n]{0,80}:\s*)?Stance:\s*/i;
 /** The "Stance:" lines of a log: where the player character said he stands, or a term he set, in his words. */
 export function stanceLines(log) {
     return (log || []).filter(l => STANCE_RE.test(l));
+}
+
+/**
+ * (0.18.1) The story days that have messages in the chat, from the 🗓️ date in the messages' headers: a message
+ * belongs to the day of the last date at or before it.
+ */
+export function chatDays(chat) {
+    const days = new Set();
+    let cur = null;
+    for (const m of Array.isArray(chat) ? chat : []) {
+        const h = String(m?.mes ?? '').match(/🗓️\s*([^|\]\n]+)/u);
+        const d = h && h[1].match(/\bDay\s+(\d+)\b/i);
+        if (d) cur = Number(d[1]);
+        if (cur != null) days.add(cur);
+    }
+    return days;
+}
+
+/** (0.18.1) The day of each log line: its own "Day N", or for an undated line the day of the dated line before it. */
+export function logLineDays(log) {
+    let cur = null;
+    return (log || []).map((l) => {
+        const head = String(l).replace(/^\s*[-*•]\s*/, '').slice(0, 60);
+        const d = head.match(/\bDay\s+(\d+)\b/i);
+        if (d) cur = Number(d[1]);
+        return cur;
+    });
+}
+
+/**
+ * (0.18.1) Whether a log line can back a change of an update: it names a message, or its day has messages in the
+ * chat to quote. A summary line from a day the chat no longer holds can't: there is nothing left to quote.
+ */
+export function logLineQuotable(line, day, days) {
+    if (/#\d+/.test(String(line))) return true;
+    if (!days || !days.size) return true; // a chat without dated headers: nothing to go by
+    return day == null ? true : days.has(day); // a day it can't tell: not dropped
+}
+
+/**
+ * (0.18.1) A change that adds to the card and rests only on log lines that can't back it (summary lines from days
+ * the chat no longer holds): nothing the fix step does can source it. Returns the days, or null when it can be fixed.
+ */
+export function unquotableOnly(op, log, days) {
+    if (!op || op.madeUp || op.invalid || op.dropped || op.source !== 'update') return null;
+    if (op.type === 'remove' || (op.type === 'edit' && newWordsIn(op.oldLine, (op.result || []).join('\n')).length === 0)) return null;
+    const text = String(op.sourceText ?? '').trim();
+    if (!text || /#\d+/.test(text)) return null;
+    const dayOf = logLineDays(log);
+    const index = new Map((log || []).map((l, k) => [String(l).trim().replace(/^[-*•]\s*/, ''), k]));
+    const found = [];
+    for (const raw of text.split('\n')) {
+        const line = raw.trim().replace(/^[-*•]\s*/, '');
+        if (!line) continue;
+        const k = index.get(line);
+        if (k === undefined) return null; // something other than a log line: the fix step may still source it
+        if (logLineQuotable(line, dayOf[k], days)) return null;
+        found.push(dayOf[k]);
+    }
+    if (!found.length) return null;
+    return [...new Set(found.map(d => (d == null ? 'undated' : `Day ${d}`)))];
+}
+
+/**
+ * (0.18.1) For the update calls: the log's days the chat has no messages for, whose lines can't back a change.
+ * Empty when every day has messages, or the chat has no dated headers.
+ */
+export function unquotableDaysNote(log, days) {
+    if (!days || !days.size) return '';
+    const dayOf = logLineDays(log);
+    const gone = [...new Set((log || []).map((l, k) => (!/#\d+/.test(l) && dayOf[k] != null && !days.has(dayOf[k]) ? dayOf[k] : null)).filter(d => d != null))].sort((a, b) => a - b);
+    if (!gone.length) return '';
+    const runs = [];
+    for (const d of gone) {
+        const last = runs[runs.length - 1];
+        if (last && d === last[1] + 1) last[1] = d;
+        else runs.push([d, d]);
+    }
+    const named = runs.map(([a, b]) => (a === b ? `Day ${a}` : `Day ${a} to Day ${b}`)).join(', ');
+    return `THE DAYS THE CHAT NO LONGER HAS: ${named}. The log lines from ${runs.length === 1 && runs[0][0] === runs[0][1] ? 'that day' : 'those days'} (and the undated lines that follow them) are summaries with no message left to quote, so they can't back a change: read them to understand the story, and write no change that rests on them alone.`;
 }
 
 /**
@@ -2861,8 +2941,18 @@ function sourceQuotes(line) {
 }
 
 /**
+ * (0.18.1) Whether a quote is in message n of the chat or one of the two either side of it, as kept: a model often
+ * names the message beside the one that holds the words (#246 for a line of #244).
+ */
+export function quoteNear(quote, chat, n) {
+    const msgs = Array.isArray(chat) ? chat : [];
+    for (const k of [n, n - 1, n + 1, n - 2, n + 2]) if (k >= 0 && k < msgs.length && quoteInText(quote, keptText(msgs[k]))) return true;
+    return false;
+}
+
+/**
  * Which lines of a change's source quote the chat: a line counts when one of its quotes (for a scene line, its
- * text) is in a message it names, or the message either side of it, as that message was kept.
+ * text) is in a message it names, or one of the two either side of it (0.18.1; until then one either side), as that message was kept.
  * @returns {{quoted: string[], unquoted: string[], summaryOnly: boolean}}
  */
 export function chatQuotes(sourceText, chat) {
@@ -2875,7 +2965,7 @@ export function chatQuotes(sourceText, chat) {
         const nums = [...line.matchAll(/#(\d+)/g)].map(m => Number(m[1]));
         if (!nums.length && /\(summary\)/i.test(line)) summary++;
         const qs = sourceQuotes(line);
-        const ok = qs.some(q => nums.some(n => [n, n - 1, n + 1].some(k => k >= 0 && k < msgs.length && quoteInText(q, keptText(msgs[k])))));
+        const ok = qs.some(q => nums.some(n => quoteNear(q, msgs, n)));
         (ok ? out.quoted : out.unquoted).push(line);
     }
     out.summaryOnly = !out.quoted.length && summary > 0 && summary === out.unquoted.length;
@@ -3418,6 +3508,7 @@ export function sourceCheck(op, src = {}) {
             const ok = qs.length ? qs.every(q => findLoose(userText, q) || findLoose(otherText, q)) : !!findLoose(`${userText}\n${otherText}`, body.slice(0, 80));
             if (!ok) out.missing.push(line);
         } else {
+            if (quotedSourceLine(line, chat, corpus)) continue;
             // Copied word for word: the line's text (without its date label and message numbers) is in a log line,
             // or nine in ten of its words are in one.
             const body = sourceBody(line);
@@ -3437,6 +3528,19 @@ export function sourceCheck(op, src = {}) {
     return out;
 }
 
+/**
+ * (0.18.1) A source line that points at what it rests on by quoting it, whatever it calls it ("#230 (shared
+ * context): Leon: "…"", "GM's notebook 19: "…"", "Scene #232: Sable: "…""): it holds when one of its quotes of three
+ * words or more is in a message it names (or two either side), or is in the log, the notebook or the tracker rows.
+ */
+export function quotedSourceLine(line, chat, corpus) {
+    const qs = quotesIn(line).filter(q => q.split(/\s+/).filter(Boolean).length >= 3);
+    if (!qs.length) return false;
+    const nums = [...String(line).matchAll(/#(\d+)/g)].map(m => Number(m[1]));
+    if (nums.length && Array.isArray(chat) && chat.length && qs.some(q => nums.some(n => quoteNear(q, chat, n)))) return true;
+    return !!corpus && qs.some(q => q.split(/\s+/).length >= 4 && (quoteInText(q, corpus) || findLoose(corpus, q)));
+}
+
 /** A log line's text without its bullet, date label, message numbers and marks. */
 function sourceBody(line) {
     return String(line ?? '').trim().replace(/^[-*•]\s*/, '')
@@ -3452,6 +3556,27 @@ function wordsOf(text) {
 
 const NUM_WORDS = 'two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand|million|noon|midnight';
 const NUM_RE = new RegExp(`\\b(?:\\d[\\d,.]*\\d|\\d|${NUM_WORDS})\\b`, 'gi');
+
+/**
+ * (0.18.1) The years a story runs through: from the first to the last year its dates name (the log's day labels, the
+ * story days, the story date). Four-digit numbers next to a month or a day label only, so a sum of money isn't one.
+ */
+export function storyYears(...texts) {
+    const ys = [];
+    const re = new RegExp(`\\b(?:${MONTHS})\\s+(\\d{4})\\b|\\bDay\\s+\\d+[^\\n:]{0,40}?\\b(\\d{4})\\b`, 'g');
+    for (const t of texts.flat()) for (const m of String(t ?? '').matchAll(re)) ys.push(Number(m[1] || m[2]));
+    const out = new Set();
+    if (!ys.length) return out;
+    const lo = Math.min(...ys);
+    const hi = Math.max(...ys);
+    if (hi - lo <= 50) for (let y = lo; y <= hi; y++) out.add(String(y));
+    return out;
+}
+
+/** Whether a number is a year the story runs through. */
+function storyYear(n, years) {
+    return /^\d{4}$/.test(String(n)) && !!years && typeof years.has === 'function' && years.has(String(n));
+}
 
 /** Numbers, counts and times in a line, without the ones inside its date labels. */
 export function numbersIn(text) {
@@ -3636,7 +3761,10 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
             });
             // (0.17.4) A line of the game's notebook is its own record of what was heard or told: it backs a change
             // without a message quote.
-            const fromNotebook = (src.notebook || []).some(n => String(op.sourceText || '').includes(n.trim()));
+            // (0.18.1) Or quotes one, four words or more, whatever it calls it ("GM's notebook 19: "…"").
+            const nbText = (src.notebook || []).join('\n');
+            const fromNotebook = (src.notebook || []).some(n => String(op.sourceText || '').includes(n.trim()))
+                || (!!nbText && quotesIn(op.sourceText).some(q => q.split(/\s+/).length >= 4 && quoteInText(q, nbText)));
             if (fromHim && !sc.userQuote && !fromNotebook) problem('A Knows line from his words needs his words quoted in the source, as he said them, and must say what they say.');
             // (0.17.1) Not on a new card, whose story often has one day with them, nor for the fill step, which
             // writes where the story is silent.
@@ -3658,7 +3786,9 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
                 }
             }
             const have = `${op.sourceText}\n${oldText}`.toLowerCase();
-            const extraNums = numbersIn(newText).filter(n => !new RegExp(`\\b${n.replace(/[.,]/g, '[.,]?')}\\b`, 'i').test(have));
+            // (0.18.1) A year the story's days run through ("January 1148" for a winter from December 1147 to March
+            // 1148) is the calendar, not a detail of the source.
+            const extraNums = numbersIn(newText).filter(n => !new RegExp(`\\b${n.replace(/[.,]/g, '[.,]?')}\\b`, 'i').test(have) && !storyYear(n, src.years));
             if (extraNums.length) problem(`${extraNums.slice(0, 3).map(n => `"${n}"`).join(', ')} ${extraNums.length === 1 ? "isn't" : "aren't"} in its source.`);
         }
     }
@@ -3753,7 +3883,14 @@ export function opWarnings(op, { personaNames = [], dates = null, original = nul
         const gone = droppedTerms(oldText, newText);
         const shownCut = () => cut.phrases.map(x => `"${x.length > 120 ? `${x.slice(0, 120)}…` : x}"`).slice(0, 3).join(', ') + (cut.phrases.length > 3 ? ' …' : '');
         if (original && original.has(String(oldText).trim()) && cut.words >= 3) {
-            problem(`Cuts words from the original card: ${shownCut()}. Keep the author's words unless the log shows they are no longer true.`);
+            // (0.18.1) A change that only cuts a clause, with a source in the story, goes to the review unticked: the
+            // player decides whether the story shows it is no longer true. Anything it adds still counts as a rewrite.
+            const onlyCuts = newWordsIn(oldText, newText).length === 0 && newText.trim().length > 0;
+            const sc = onlyCuts && src && STORY_REMOVE.has(op.source) ? sourceCheck(op, src) : null;
+            if (sc && sc.has && !sc.missing.length && !sc.marked.length) {
+                warnings.push(`Cuts the author's words: ${shownCut()}. Tick it only if the story shows they are no longer true.`);
+                untick = true;
+            } else problem(`Cuts words from the original card: ${shownCut()}. Keep the author's words unless the log shows they are no longer true.`);
         } else if (cut.words >= 4) {
             warnings.push(`Cuts from the line: ${shownCut()}`);
         } else if (gone.length) warnings.push(`No longer says: ${gone.slice(0, 8).join(', ')}${gone.length > 8 ? '…' : ''}`);
@@ -4477,7 +4614,7 @@ export function sharedContext(title, job, { scenes = '', template = '' } = {}) {
     if (job.trackers) blocks.push([`THE TRACKER ROWS ABOUT ${title}`, job.trackers]);
     if (scenes) blocks.push([`THE SCENES ${title} IS IN`, scenes]);
     const text = [
-        `SHARED CONTEXT FOR THIS CARD (${title}). Every request about this card starts with it; what to do with it comes after it, and when a part of the request says it is "in the shared context at the top", it is the block of that name here.`,
+        `SHARED CONTEXT FOR THIS CARD (${title}). Every request about this card starts with it; what to do with it comes after it, and when a part of the request says it is "in the shared context at the top", it is the block of that name here. In a <source>, cite what is here as you would anywhere: log lines by their numbers (L12, L15); a scene's message by its number with its words in quotes (#230: "…"); a notebook line or a tracker row by its words in quotes. Never as "the shared context".`,
         ...blocks.map(([label, t]) => `=== ${label} ===\n${t}`),
         '=== END OF THE SHARED CONTEXT ===',
     ].join('\n\n');
